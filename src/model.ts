@@ -107,7 +107,7 @@ export const newIn = (): Inbound => ({
   Type: "vless",
   Listen: "::",
   Host: "",
-  Port: 443,
+  Port: 0,
   Transport: "tcp",
   Security: "reality",
   Path: "",
@@ -131,6 +131,7 @@ export const newUser = (inbound = ""): User => ({
   Enabled: true,
   Quota: 0,
 });
+export class PortError extends Error {}
 export async function api<T = unknown>(
   url: string,
   body?: unknown,
@@ -147,7 +148,8 @@ export async function api<T = unknown>(
   );
   if (!r.ok) {
     if (r.status === 401) window.dispatchEvent(new Event("unauthorized"));
-    throw Error(await r.text());
+    if (r.status === 422) throw new PortError((await r.text()).trim());
+    throw Error((await r.text()).trim());
   }
   return r.json();
 }

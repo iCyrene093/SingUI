@@ -896,28 +896,44 @@ export function System({ ui, core }: { ui: UI; core: boolean }) {
         </button>
       </form>
       <Telegram ui={ui} key={s.Telegram.Version} />
-      <section className="card pad row wrap">
+      <section className="card pad row wrap accountSecurity">
         <KeyRound />
         <div className="grow">
           <h2>账户安全</h2>
           <small>
-            {s.Demo ? "演示模式已禁用密码修改" : "更新后其他会话将自动退出"}
+            {s.Demo ? (
+              "演示模式已禁用账户修改"
+            ) : (
+              <>
+                管理员用户名 · <b>{s.Admin}</b>
+              </>
+            )}
           </small>
         </div>
-        <button
-          className="btn"
-          disabled={s.Demo}
-          onClick={() => open({ kind: "password" })}
-        >
-          修改密码
-          <ChevronRight />
-        </button>
+        <div className="row accountActions">
+          <button
+            className="btn"
+            disabled={s.Demo || ui.busy}
+            onClick={() => open({ kind: "username" })}
+          >
+            修改用户名
+            <ChevronRight />
+          </button>
+          <button
+            className="btn"
+            disabled={s.Demo || ui.busy}
+            onClick={() => open({ kind: "password" })}
+          >
+            修改密码
+            <ChevronRight />
+          </button>
+        </div>
       </section>
       <section className="card pad row wrap">
         <FileJson />
         <div className="grow">
           <h2>配置备份</h2>
-          <small>包含用户凭据，不含管理员密码、证书文件和流量记录。</small>
+          <small>包含用户凭据，不含管理员账户、证书文件和流量记录。</small>
         </div>
         <label className="btn">
           <Upload />

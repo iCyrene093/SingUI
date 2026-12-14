@@ -40,6 +40,7 @@ import {
 } from "lucide-react";
 import {
   api,
+  PortError,
   duration,
   newIn,
   newUser,
@@ -86,7 +87,7 @@ function Brand() {
     </div>
   );
 }
-function Login({ refresh }: { refresh: () => void }) {
+function Login({ refresh, notice }: { refresh: () => void; notice: string }) {
   const [error, set] = useState(""),
     [waiting, wait] = useState(false);
   async function submit(e: FormEvent<HTMLFormElement>) {
@@ -106,13 +107,21 @@ function Login({ refresh }: { refresh: () => void }) {
       <form className="card stack" onSubmit={submit}>
         <Brand />
         <h2>登录管理面板</h2>
+        {notice && (
+          <div className="loginNotice" role="status">
+            <CheckCircle2 size={18} />
+            {notice}
+          </div>
+        )}
         <label>
           用户名
           <input
             name="Username"
             autoComplete="username"
             required
-            defaultValue="admin"
+            autoCapitalize="none"
+            spellCheck={false}
+            autoFocus
           />
         </label>
         <label>
@@ -122,10 +131,13 @@ function Login({ refresh }: { refresh: () => void }) {
             type="password"
             autoComplete="current-password"
             required
-            autoFocus
           />
         </label>
-        {error && <span className="danger">{error}</span>}
+        {error && (
+          <span className="danger" role="alert">
+            {error}
+          </span>
+        )}
         <button disabled={waiting} className="btn primary">
           登录
         </button>
@@ -135,7 +147,7 @@ function Login({ refresh }: { refresh: () => void }) {
 }
 function App() {
   const [s, set] = useState<State | null>(null),
-    [login, auth] = useState(false),
+    [login, auth] = useState<string | null>(null),
     [page, navigate] = useState(getPage),
     [hours, setHours] = useState(24),
     [dark, theme] = useState(localStorage.singtheme === "dark"),
@@ -169,19 +181,25 @@ function App() {
         version.current = data.Version;
         set((prev) => ({ ...prev, ...data }));
         fail(false);
-        auth(false);
+        auth(null);
       } catch (e) {
         if (!(e as Error).message.includes("请先登录")) fail(true);
       }
     },
     [hours],
   );
+  const signOut = useCallback((message = "") => {
+    ++current.current;
+    version.current = 0;
+    set(null);
+    auth(message);
+    open(null);
+    pop("");
+    drawer(false);
+    notify("");
+  }, []);
   useEffect(() => {
-    const unauthorized = () => {
-      set(null);
-      auth(true);
-      open(null);
-    };
+    const unauthorized = () => signOut();
     const change = () => {
       navigate(getPage());
       window.scrollTo(0, 0);
@@ -212,7 +230,7 @@ function App() {
     };
   }, []);
   useEffect(() => {
-    if (login) return;
+    if (login !== null) return;
     load();
     const t = setInterval(() => {
       if (!document.hidden && !working.current) load(false);
@@ -238,10 +256,19 @@ function App() {
     lock(true);
     try {
       await api(url, body);
+      if (url === "username" || url === "logout") {
+        signOut(url === "username" ? text : "");
+        return;
+      }
       await load();
       open(null);
       toast(text);
     } catch (e) {
+      if (
+        (dialog?.kind === "in" && e instanceof PortError) ||
+        url === "username"
+      )
+        throw e;
       toast("错误 · " + (e as Error).message);
     } finally {
       working.current = false;
@@ -249,11 +276,12 @@ function App() {
     }
   }
   const apply = (c: Config, text = "配置已保存") => action("apply", c, text);
-  if (login)
+  if (login !== null)
     return (
       <Login
+        notice={login}
         refresh={() => {
-          auth(false);
+          auth(null);
           load();
         }}
       />
@@ -288,10 +316,7 @@ function App() {
         run: () => action("clear"),
       });
     if (page <= 1) {
-      const i = newIn();
-      while (c.Inbounds.some((v) => v.Port === i.Port))
-        i.Port = i.Port === 443 ? 8443 : i.Port + 1;
-      return open({ kind: "in", item: i });
+      return open({ kind: "in", item: newIn() });
     }
     if (page <= 3) return open({ kind: "user", item: newUser() });
     if (page === 5)
@@ -455,8 +480,15 @@ function App() {
           </button>
           <div className="divider" />
           <div className="relative">
-            <button className="row profile" onClick={trigger("admin")}>
-              <span className="avatar">A</span>
+            <button
+              className="row profile"
+              onClick={trigger("admin")}
+              aria-label={`管理员 ${s.Admin}`}
+              title={s.Admin}
+            >
+              <span className="avatar">
+                {Array.from(s.Admin)[0]?.toUpperCase()}
+              </span>
               <b>{s.Admin}</b>
               <ChevronDown size={14} />
             </button>

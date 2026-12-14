@@ -3,6 +3,8 @@ import {
   useEffect,
   useRef,
   type FormEvent,
+  type Dispatch,
+  type SetStateAction,
   type ReactNode,
 } from "react";
 import { QRCodeSVG } from "qrcode.react";
@@ -27,6 +29,7 @@ import {
   download,
   newUser,
   api,
+  PortError,
   type UI,
   type Dialog,
   type Inbound,
@@ -41,19 +44,87 @@ function update<T>(list: T[], item: T, index?: number) {
     ? [...list, item]
     : list.map((v, j) => (index === j ? item : v));
 }
+type PortSuggestion = { Port: number; Occupied: boolean };
+type InboundDefaults = {
+  Domain: string;
+  Cert: string;
+  Key: string;
+  TCP: PortSuggestion;
+  UDP: PortSuggestion;
+  Dual: PortSuggestion;
+};
+
 function InForm({
   i,
   change,
   first,
   setFirst,
   editing,
+  portError,
+  clearPortError,
 }: {
+  portError: string;
+  clearPortError: () => void;
   i: Inbound;
-  change: (v: Inbound) => void;
+  change: Dispatch<SetStateAction<Inbound>>;
   first: string;
   setFirst: (s: string) => void;
   editing: boolean;
 }) {
+  const [defaults, suggest] = useState<InboundDefaults>();
+  const [failed, noDefaults] = useState(false);
+  // Keep manual overrides (including a deliberately cleared field) across
+  // protocol changes and late responses. REALITY and TLS use distinct SNI.
+  const custom = useRef<Record<string, string | undefined>>({
+    Host: i.Host || undefined,
+    Cert: i.Cert || undefined,
+    Key: i.Key || undefined,
+    [i.Security]: i.SNI || undefined,
+  });
+  const manualPort = useRef(i.Port !== 0);
+  useEffect(() => {
+    if (editing) return;
+    let active = true;
+    api<InboundDefaults>("inbound-defaults")
+      .then((data) => {
+        if (active) suggest(data);
+      })
+      .catch(() => {
+        if (active) noDefaults(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [editing]);
+  const udp = ["hysteria2", "tuic"].includes(i.Type);
+  const suggestion =
+    i.Type === "shadowsocks"
+      ? defaults?.Dual
+      : udp
+        ? defaults?.UDP
+        : defaults?.TCP;
+  const port = suggestion?.Port;
+  const portHint =
+    !editing && !manualPort.current && (failed || (defaults && port !== 443))
+      ? port
+        ? `443 ${suggestion?.Occupied ? "已被占用" : "不可用"}，已随机生成端口 ${port}。`
+        : "未能获取可用端口，请手动填写。"
+      : "";
+  useEffect(() => {
+    if (editing) return;
+    const values = custom.current;
+    const tls = i.Security === "tls";
+    const domain = tls ? (defaults?.Domain ?? "") : "";
+    change((prev) => ({
+      ...prev,
+      Port: manualPort.current ? prev.Port : (port ?? 0),
+      Host: values.Host ?? domain,
+      SNI: values[i.Security] ?? domain,
+      Cert: tls ? (values.Cert ?? defaults?.Cert ?? "") : "",
+      Key: tls ? (values.Key ?? defaults?.Key ?? "") : "",
+    }));
+  }, [change, editing, defaults, i.Security, port]);
+
   const field = (
     k: keyof Inbound,
     name: string,
@@ -65,7 +136,11 @@ function InForm({
       <input
         required={required}
         value={String(i[k])}
-        onChange={(e) => change({ ...i, [k]: e.target.value })}
+        onChange={(e) => {
+          if (k === "Listen") clearPortError();
+          custom.current[k === "SNI" ? i.Security : k] = e.target.value;
+          change({ ...i, [k]: e.target.value });
+        }}
         placeholder={placeholder}
       />
     </label>
@@ -73,6 +148,7 @@ function InForm({
   const tlsRequired = ["hysteria2", "tuic", "anytls"].includes(i.Type);
   const stream = ["vless", "vmess", "trojan"].includes(i.Type);
   function protocol(t: string) {
+    clearPortError();
     change({
       ...i,
       Type: t,
@@ -101,17 +177,38 @@ function InForm({
         </select>
       </label>
       {field("Listen", "监听地址", "::", true)}
-      <label>
-        监听端口
-        <input
-          required
-          type="number"
-          min="1"
-          max="65535"
-          value={i.Port || ""}
-          onChange={(e) => change({ ...i, Port: +e.target.value })}
-        />
-      </label>
+      <div className="portField">
+        <label>
+          监听端口
+          <input
+            name="Port"
+            required
+            type="number"
+            min="1"
+            max="65535"
+            value={i.Port || ""}
+            aria-invalid={!!portError}
+            aria-describedby={portError || portHint ? "port-hint" : undefined}
+            placeholder={
+              editing || failed || defaults ? "请输入端口" : "正在检查可用端口…"
+            }
+            onChange={(e) => {
+              clearPortError();
+              manualPort.current = true;
+              change({ ...i, Port: +e.target.value });
+            }}
+          />
+        </label>
+        {(portError || portHint) && (
+          <small
+            id="port-hint"
+            className={portError ? "danger" : ""}
+            role={portError ? "alert" : "status"}
+          >
+            {portError || portHint}
+          </small>
+        )}
+      </div>
       {stream && (
         <label>
           传输方式
@@ -194,8 +291,15 @@ function InForm({
       )}
       {i.Security === "tls" && (
         <div className="fields full">
-          {field("Cert", "证书路径", "/etc/singui/tls.crt", true)}
-          {field("Key", "私钥路径", "/etc/singui/tls.key", true)}
+          {field("Cert", "证书路径", "/etc/singui/tls/cert.pem", true)}
+          {field("Key", "私钥路径", "/etc/singui/tls/key.pem", true)}
+          {!editing && (defaults || failed) && (
+            <small className="full hint">
+              {defaults?.Cert
+                ? "默认使用面板证书，可修改域名和文件路径。"
+                : "未获取到面板证书，请填写证书域名和服务器上的文件路径。"}
+            </small>
+          )}
         </div>
       )}
       {i.Security === "reality" && (
@@ -536,6 +640,7 @@ export function Dialogs({ ui, d }: { ui: UI; d: Dialog }) {
     [first, setFirst] = useState(""),
     [raw, put] = useState(JSON.stringify(d.item, null, 2)),
     [error, fail] = useState("");
+  const [portError, setPortError] = useState("");
   const modal = useRef<HTMLFormElement>(null);
   useEffect(() => {
     const before = document.activeElement as HTMLElement;
@@ -619,6 +724,17 @@ export function Dialogs({ ui, d }: { ui: UI; d: Dialog }) {
           );
           break;
         }
+        case "username": {
+          const data = new FormData(e.currentTarget);
+          const name = String(data.get("New"));
+          if (name === s.Admin) throw Error("新用户名与当前用户名相同");
+          await action(
+            "username",
+            { Username: s.Admin, Password: data.get("Password"), New: name },
+            "用户名已修改，请使用新用户名重新登录。",
+          );
+          break;
+        }
         case "password": {
           const data = Object.fromEntries(new FormData(e.currentTarget));
           if (data.New !== data.Repeat) throw Error("两次新密码不一致");
@@ -630,7 +746,12 @@ export function Dialogs({ ui, d }: { ui: UI; d: Dialog }) {
         }
       }
     } catch (err) {
-      fail((err as Error).message);
+      if (err instanceof PortError) {
+        setPortError(err.message);
+        modal.current
+          ?.querySelector<HTMLInputElement>('[name="Port"]')
+          ?.focus();
+      } else fail((err as Error).message);
     }
   }
   switch (k) {
@@ -640,6 +761,8 @@ export function Dialogs({ ui, d }: { ui: UI; d: Dialog }) {
         <InForm
           i={i}
           change={changeIn}
+          portError={portError}
+          clearPortError={() => setPortError("")}
           editing={ii !== -1}
           first={first}
           setFirst={setFirst}
@@ -804,6 +927,42 @@ export function Dialogs({ ui, d }: { ui: UI; d: Dialog }) {
     case "confirm":
       save = "确认";
       body = <p>{d.message}</p>;
+      break;
+    case "username":
+      title = "修改管理员用户名";
+      save = "确认修改";
+      body = (
+        <div className="stack">
+          <p>
+            当前用户名 · <b>{s.Admin}</b>
+          </p>
+          <label>
+            新用户名
+            <input
+              name="New"
+              autoComplete="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              required
+              aria-describedby="name-help"
+            />
+          </label>
+          <small className="nameHelp" id="name-help">
+            3–32 个字符，区分大小写。可用汉字、字母、数字和 . _
+            -，首位不能是符号。
+          </small>
+          <label>
+            当前密码
+            <input
+              name="Password"
+              type="password"
+              autoComplete="current-password"
+              required
+            />
+          </label>
+          <p className="hint">修改后所有设备将退出登录，密码保持不变。</p>
+        </div>
+      );
       break;
     case "password":
       title = "修改密码";

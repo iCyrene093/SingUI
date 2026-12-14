@@ -122,7 +122,10 @@ func (c *Config) prepare() error {
 	ids, names, ports := map[string]bool{}, map[string]bool{}, map[int]bool{}
 	for j := range c.Inbounds {
 		i := &c.Inbounds[j]
-		if !validID.MatchString(i.ID) || ids[i.ID] || strings.TrimSpace(i.Name) == "" || names[i.Name] || i.Port < 1 || i.Port > 65535 || ports[i.Port] || net.ParseIP(i.Listen) == nil || (i.Host != "" && !hostOK(i.Host)) {
+		if ports[i.Port] {
+			return portError(fmt.Sprintf("端口 %d 已被其他入站占用，请更换端口。", i.Port))
+		}
+		if !validID.MatchString(i.ID) || ids[i.ID] || strings.TrimSpace(i.Name) == "" || names[i.Name] || i.Port < 1 || i.Port > 65535 || net.ParseIP(i.Listen) == nil || (i.Host != "" && !hostOK(i.Host)) {
 			return fmt.Errorf("请检查入站名称、地址和端口是否有效且无重复 · %s", i.Name)
 		}
 		ids[i.ID], ports[i.Port], names[i.Name] = true, true, true

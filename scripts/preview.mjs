@@ -19,13 +19,14 @@ try {
   for (const h of [1, 24, 168])
     series[h] = (await get("/api/metrics?hours=" + h)).Series;
   const config = await get("/api/config");
+  const defaults = await get("/api/inbound-defaults");
   const logs = await get("/api/logs");
   const links = {};
   for (const u of state.Config.Users) {
     const r = await fetch(root + "/sub/" + u.Token + "?format=raw");
     if (r.ok) links[u.Token] = await r.text();
   }
-  function offline({ state, series, logs, config, links }) {
+  function offline({ state, series, logs, config, links, defaults }) {
     const now = () => Math.floor(Date.now() / 1000);
     const ago = state.Metric.Time - state.Started;
     window.fetch = async (url, options) => {
@@ -38,6 +39,7 @@ try {
           return new Response("", { status: 404 });
         return new Response(links[part]);
       }
+      if (part === "inbound-defaults") return Response.json(defaults);
       if (part === "logs") return Response.json(logs);
       if (part === "config") return Response.json(config);
       state.Started = now() - ago;
@@ -65,6 +67,7 @@ try {
     logs,
     config,
     links,
+    defaults,
   }).replaceAll("<", "\\u003c");
   const html =
     '<!DOCTYPE html><html lang="zh-CN"><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="connect-src \'none\';img-src data:;font-src data:"><title>SingUI</title><style>' +

@@ -19,6 +19,8 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,7 +31,10 @@ import (
 //go:embed dist
 var assets embed.FS
 
+var adminName = regexp.MustCompile(`^[\p{L}0-9][\p{L}0-9._-]{2,31}$`)
+
 type Panel struct {
+	tlsDefaults inboundDefaults
 	sync.Mutex
 	db                             *sql.DB
 	demo                           bool
@@ -101,12 +106,20 @@ func newPanel(path string, demo bool, binary, prefix, domain string, seed ...str
 	if demo {
 		p.seed()
 	} else {
+		// Databases created before administrator renaming have no username row.
+		err = db.QueryRow("SELECT v FROM kv WHERE k='username'").Scan(&p.admin)
+		if err != nil && err != sql.ErrNoRows {
+			return nil, err
+		}
+		if !adminName.MatchString(p.admin) {
+			return nil, errors.New("管理员用户名无效")
+		}
 		err = db.QueryRow("SELECT v FROM kv WHERE k='password'").Scan(&p.hash)
 		if err == sql.ErrNoRows {
 			pass := os.Getenv("SINGUI_PASSWORD")
 			if pass == "" {
 				pass = secret(18)
-				fmt.Println("SingUI / admin 初始密码（仅显示一次）", pass)
+				fmt.Println("SingUI /", p.admin, "初始密码（仅显示一次）", pass)
 			}
 			if len(pass) < 12 {
 				return nil, errors.New("初始密码至少 12 字节")
@@ -179,7 +192,11 @@ func decode(r *http.Request, dst any) error {
 }
 func (p *Panel) account(w http.ResponseWriter, r *http.Request, action string) {
 	var data struct{ Username, Password, New string }
-	if err := decode(r, &data); err != nil || p.demo {
+	if err := decode(r, &data); err != nil {
+		http.Error(w, "账号信息格式无效", 400)
+		return
+	}
+	if p.demo {
 		http.Error(w, "演示模式无法更改账户", 400)
 		return
 	}
@@ -194,15 +211,40 @@ func (p *Panel) account(w http.ResponseWriter, r *http.Request, action string) {
 		return
 	}
 	p.attempts[ip] = append(recent, now)
-	hash := p.hash
+	hash, admin := p.hash, p.admin
 	p.Unlock()
 	err := bcrypt.CompareHashAndPassword(hash, []byte(data.Password))
 	p.Lock()
-	if err != nil || string(hash) != string(p.hash) || data.Username != p.admin {
+	// A logout or credential change may have completed during bcrypt.
+	if action != "login" && !p.auth(r) {
+		http.Error(w, "请先登录", 401)
+		return
+	}
+	if err != nil || !bytes.Equal(hash, p.hash) || admin != p.admin || data.Username != admin {
 		http.Error(w, "账号或密码不正确", 400)
 		return
 	}
 	delete(p.attempts, ip)
+	if action == "username" {
+		if !adminName.MatchString(data.New) {
+			http.Error(w, "用户名需为 3 至 32 个字符，以字母或数字开头，可包含点、下划线和短横线", 400)
+			return
+		}
+		if data.New == p.admin {
+			http.Error(w, "新用户名与当前用户名相同", 400)
+			return
+		}
+		if _, err := p.db.Exec("INSERT OR REPLACE INTO kv VALUES('username',?)", data.New); err != nil {
+			http.Error(w, "用户名保存失败，请稍后重试", 500)
+			return
+		}
+		p.admin = data.New
+		clear(p.sessions)
+		p.expireCookie(w, r)
+		p.logs.WriteMessage(sb.LevelInfo, "管理员用户名已修改，所有会话已退出")
+		send(w, true)
+		return
+	}
 	if action == "password" {
 		if len(data.New) < 12 || len(data.New) > 72 {
 			http.Error(w, "新密码需为 12 至 72 字节", 400)
@@ -229,6 +271,9 @@ func (p *Panel) account(w http.ResponseWriter, r *http.Request, action string) {
 	http.SetCookie(w, &http.Cookie{Name: "singui", Value: sid, Path: p.prefix + "/", HttpOnly: true, Secure: r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https", SameSite: http.SameSiteStrictMode})
 	p.logs.WriteMessage(sb.LevelInfo, "管理员已登录")
 	send(w, true)
+}
+func (p *Panel) expireCookie(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{Name: "singui", MaxAge: -1, Path: p.prefix + "/", HttpOnly: true, Secure: r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https", SameSite: http.SameSiteStrictMode})
 }
 func (p *Panel) api(w http.ResponseWriter, r *http.Request) {
 	if r.Method == "POST" {
@@ -266,6 +311,12 @@ func (p *Panel) api(w http.ResponseWriter, r *http.Request) {
 				s["Config"] = p.cfg
 			}
 			send(w, s)
+		case "inbound-defaults":
+			d := p.inboundDefaults()
+			if d.Domain == "" && d.Cert != "" && r.TLS != nil && hostOK(r.TLS.ServerName) {
+				d.Domain = r.TLS.ServerName
+			}
+			send(w, d)
 		case "logs":
 			send(w, p.logs.read())
 		case "config":
@@ -303,7 +354,8 @@ func (p *Panel) api(w http.ResponseWriter, r *http.Request) {
 		if c, e := r.Cookie("singui"); e == nil {
 			delete(p.sessions, c.Value)
 		}
-	case "password":
+		p.expireCookie(w, r)
+	case "password", "username":
 		p.account(w, r, action)
 		return
 	case "apply":
@@ -314,6 +366,13 @@ func (p *Panel) api(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if err = c.prepare(); err == nil {
+				err = p.checkInboundPorts(c)
+			}
+			if _, invalid := err.(portError); invalid {
+				http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+				return
+			}
+			if err == nil {
 				c.Version++
 				wasRunning := p.started != 0
 				err = p.apply(c)
@@ -500,6 +559,17 @@ func main() {
 	p, err := newPanel(*path, *demo, *binary, *prefix, *domain, *seed)
 	if err != nil {
 		log.Fatal(err)
+	}
+	if server.TLSConfig != nil {
+		p.tlsDefaults.Domain = *domain
+		p.tlsDefaults.Cert, err = filepath.Abs(*cert)
+		if err != nil {
+			log.Fatal(err)
+		}
+		p.tlsDefaults.Key, err = filepath.Abs(*key)
+		if err != nil {
+			log.Fatal(err)
+		}
 	}
 	p.Lock()
 	p.startBot()

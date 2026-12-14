@@ -1079,12 +1079,13 @@ def install(args):
         unlink(release / "import.json")
     scheme = "https" if mode == "https" else "http"
     display = "[" + host + "]" if ":" in host else host
-    print(f"\nSingUI 已启动 · sing-box {version}\n{scheme}://{display}:{port}{prefix}/\n管理员 admin")
+    print(f"\nSingUI 已启动 · sing-box {version}\n{scheme}://{display}:{port}{prefix}/")
     if bootstrap.exists():
+        print("管理员 admin")
         print("初始密码", bootstrap.read_text().strip().partition("=")[2])
         bootstrap.unlink()
     else:
-        print("保留现有密码、访问方式和配置。")
+        print("保留现有管理员用户名、密码、访问方式和配置。")
     if mode == "local":
         print(f"仅限本机。远程请使用 ssh -L {port}:127.0.0.1:{port} user@server")
     elif mode == "ip":
@@ -1107,6 +1108,28 @@ def disable_renewal():
         unlink(HOOK)
     for path in ("periodic/daily", "periodic/15min", "cron.d"):
         unlink(Path("/etc") / path / "singui-renew")
+
+
+def standalone_tls(raw):
+    # Only copy the two known panel files. Never read arbitrary paths supplied
+    # by the exported configuration with the installer's root privileges.
+    files = {}
+    if str(ETC / "tls").encode() not in raw:
+        return raw, files
+    config = json.loads(raw)
+    for inbound in config.get("inbounds") or []:
+        tls = inbound.get("tls")
+        if not isinstance(tls, dict):
+            continue
+        for field, name in (("certificate_path", "cert.pem"), ("key_path", "key.pem")):
+            path = ETC / "tls" / name
+            if tls.get(field) == str(path):
+                if not safe_tls_path(path):
+                    fail("面板证书文件不可用，已取消卸载。")
+                dest = KEEP / name
+                files[dest] = path.read_bytes()
+                tls[field] = str(dest)
+    return json.dumps(config, ensure_ascii=False).encode(), files
 
 
 def uninstall(args):
@@ -1161,7 +1184,8 @@ def uninstall(args):
             )
             if result.stderr.strip() not in (b"stopped", b"running"):
                 fail("无法确认当前内核运行状态")
-            if any(str(path).encode() + b"/" in result.stdout for path in (DATA, ETC, BASE)):
+            config, tls_files = standalone_tls(result.stdout)
+            if any(str(path).encode() + b"/" in config for path in (DATA, ETC, BASE)):
                 fail(
                     "当前配置引用 SingUI 目录中的资源。请先将这些资源移至独立目录并更新路径，防止卸载后丢失。"
                 )
@@ -1174,7 +1198,9 @@ def uninstall(args):
             (KEEP / "sing-box").chmod(0o755)
             if (CURRENT / "LICENSE.sing-box").exists():
                 shutil.copyfile(str(CURRENT / "LICENSE.sing-box"), str(KEEP / "LICENSE.sing-box"))
-            atomic(KEEP / "config.json", result.stdout, 0o640, user.pw_gid)
+            for dest, content in tls_files.items():
+                atomic(dest, content, 0o640, user.pw_gid)
+            atomic(KEEP / "config.json", config, 0o640, user.pw_gid)
             work = KEEP / "data"
             work.mkdir()
             os.chown(str(work), user.pw_uid, user.pw_gid)
@@ -1220,6 +1246,8 @@ def uninstall(args):
         print("已还原安装前的内核、配置和服务状态。")
     else:
         print("已保留当前内核和有效配置：", KEEP / "config.json")
+        if tls_files:
+            print("入站使用的面板证书已复制到", KEEP, "，请自行配置证书续期和同步。")
         print("独立服务", STANDALONE, "已启动" if running else "保持停止")
         print("面板配额、到期检查及订阅入口不再运行。")
 

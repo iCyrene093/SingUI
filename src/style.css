@@ -1649,3 +1649,42 @@ details[open] summary {
     padding: 0 6px;
   }
 }
+
+.profile b {
+  max-width: min(14vw, 140px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.loginNotice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--tint);
+  color: var(--blue);
+  font-size: 13px;
+}
+.nameHelp {
+  margin-top: -10px;
+}
+.portField small {
+  display: block;
+  margin-top: 6px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.portField input[aria-invalid="true"] {
+  border-color: #ef5159;
+}
+@media (max-width: 680px) {
+  .accountActions {
+    width: 100%;
+    margin-top: 4px;
+  }
+  .accountActions .btn {
+    flex: 1;
+    padding: 0 6px;
+  }
+}
