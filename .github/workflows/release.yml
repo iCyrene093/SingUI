@@ -49,6 +49,17 @@ jobs:
           CGO_ENABLED: '1'
           GOARM: '7'
         run: |
+          if [[ "$GOARCH" == arm ]]; then
+            # Ubuntu's cross GCC also looks for a target-prefixed linker.
+            bindir="$RUNNER_TEMP/arm-linker"
+            mkdir -p "$bindir"
+            ln -s "$(command -v ld.lld)" "$bindir/ld.lld"
+            ln -s "$(command -v ld.lld)" "$bindir/arm-linux-gnueabihf-ld.lld"
+            export PATH="$bindir:$PATH"
+            export CC="$CC -B$bindir/"
+            echo 'int main(void){ return 0; }' | $CC -static -x c - -o "$bindir/check"
+            qemu-arm "$bindir/check"
+          fi
           make build
           # Check ARM startup as well as the ELF headers before packaging.
           if [[ "$GOARCH" == arm ]]; then qemu-arm ./singui -help >/dev/null 2>&1; fi
