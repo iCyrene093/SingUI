@@ -235,10 +235,12 @@ function InForm({
   );
 }
 function UserForm({
+  legacy,
   u,
   change,
   c,
 }: {
+  legacy: boolean;
   u: User;
   change: (u: User) => void;
   c: Config;
@@ -282,7 +284,8 @@ function UserForm({
           type="number"
           min="0"
           step="any"
-          placeholder="0 表示不限"
+          disabled={legacy}
+          placeholder={legacy ? "此内核不支持流量配额" : "0 表示不限"}
           value={u.Quota || ""}
           onChange={(e) => change({ ...u, Quota: +e.target.value })}
         />
@@ -602,8 +605,10 @@ export function Dialogs({ ui, d }: { ui: UI; d: Dialog }) {
         case "out":
         case "dns": {
           const o: Outbound = JSON.parse(raw);
-          if (!o.tag?.trim() || !o.type?.trim())
-            throw Error("请填写 tag 和 type");
+          const legacyDNS =
+            k === "dns" && typeof o.address === "string" && o.address.trim();
+          if (!o.tag?.trim() || (!o.type?.trim() && !legacyDNS))
+            throw Error("请填写 tag 和服务器类型或旧版 DNS 地址");
           await apply(
             k === "out"
               ? { ...c, Outbounds: update(c.Outbounds, o, index) }
@@ -643,7 +648,7 @@ export function Dialogs({ ui, d }: { ui: UI; d: Dialog }) {
       break;
     case "user":
       title = uj === -1 ? "添加用户" : "编辑用户";
-      body = <UserForm u={u} change={changeUser} c={c} />;
+      body = <UserForm legacy={s.LegacyCore} u={u} change={changeUser} c={c} />;
       if (!c.Inbounds.length) {
         save = "";
         body = (
@@ -1082,7 +1087,7 @@ function EndpointForm({
       )}
       <small className="hint">
         {kind === "dnsRaw"
-          ? "请使用新版 DNS 服务器格式，final 指定默认解析器。"
+          ? "请使用当前内核支持的 DNS 格式，final 指定默认解析器。"
           : "切换到 JSON 可以编辑高级选项，已填写的字段会保留。"}
       </small>
     </div>

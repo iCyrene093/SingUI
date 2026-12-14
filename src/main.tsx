@@ -484,6 +484,12 @@ function App() {
             )}
           </div>
         </header>
+        {s.LegacyCore && (
+          <div className="card pad" role="status">
+            sing-box {s.CoreVersion} 兼容模式 ·
+            此版本不支持连接计量、在线统计或流量配额，用户到期管理仍然有效。
+          </div>
+        )}
         <div className="content">
           {offline && <div className="warning">与面板连接中断，正在重试…</div>}
           <div className="title row">

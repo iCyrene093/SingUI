@@ -130,7 +130,7 @@ func (p *Panel) status(hours int64) Object {
 	for _, i := range p.cfg.Inbounds {
 		stats[i.ID] = Usage{p.usage[i.ID], p.meter(i.ID).live.Load(), p.uploaded[i.ID]}
 	}
-	return Object{"Telegram": p.bot.public(), "CoreVersion": p.version, "External": p.binary != "", "Usage": stats, "Metric": p.metric, "Series": p.history(hours), "Started": p.started, "Demo": p.demo, "Version": p.cfg.Version, "Admin": p.admin}
+	return Object{"Telegram": p.bot.public(), "CoreVersion": p.version, "LegacyCore": before(p.version, 14), "External": p.binary != "", "Usage": stats, "Metric": p.metric, "Series": p.history(hours), "Started": p.started, "Demo": p.demo, "Version": p.cfg.Version, "Admin": p.admin}
 }
 
 func (p *Panel) seed() {

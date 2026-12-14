@@ -60,7 +60,7 @@ func (p *Panel) flush() error {
 	return err
 }
 func initPanel(path string, demo bool) (*Panel, error) { return newPanel(path, demo, "", "", "") }
-func newPanel(path string, demo bool, binary, prefix, domain string) (*Panel, error) {
+func newPanel(path string, demo bool, binary, prefix, domain string, seed ...string) (*Panel, error) {
 	if !validPrefix(prefix) {
 		return nil, errors.New("无效的面板子目录")
 	}
@@ -97,6 +97,7 @@ func newPanel(path string, demo bool, binary, prefix, domain string) (*Panel, er
 	if domain != "" {
 		p.cfg.Host = domain
 	}
+	imported := false
 	if demo {
 		p.seed()
 	} else {
@@ -122,6 +123,13 @@ func newPanel(path string, demo bool, binary, prefix, domain string) (*Panel, er
 			var raw []byte
 			err = db.QueryRow("SELECT v FROM kv WHERE k=?", k).Scan(&raw)
 			if err == sql.ErrNoRows {
+				if k == "config" && len(seed) > 0 && seed[0] != "" {
+					p.cfg, err = readSeed(seed[0])
+					if err != nil {
+						return nil, err
+					}
+					imported = true
+				}
 				continue
 			}
 			if err != nil {
@@ -138,7 +146,10 @@ func newPanel(path string, demo bool, binary, prefix, domain string) (*Panel, er
 	if err = p.loadBot(); err != nil {
 		return nil, err
 	}
-	if err = p.reload(p.cfg, false); err != nil {
+	if err = p.reload(p.cfg, imported); err != nil {
+		if imported {
+			return nil, err
+		}
 		p.logs.WriteMessage(sb.LevelError, err.Error())
 		log.Print(err)
 	}
@@ -258,7 +269,7 @@ func (p *Panel) api(w http.ResponseWriter, r *http.Request) {
 		case "logs":
 			send(w, p.logs.read())
 		case "config":
-			data, e := p.cfg.render(p.usage)
+			data, e := p.cfg.renderFor(p.usage, p.version)
 			if e != nil {
 				http.Error(w, e.Error(), 400)
 				return
@@ -409,8 +420,55 @@ func main() {
 	cert := flag.String("tls-cert", "", "panel full chain")
 	key := flag.String("tls-key", "", "panel private key")
 	domain := flag.String("domain", "", "initial node host")
+	convert := flag.Bool("import-config", false, "convert native sing-box files to a first-run configuration on stdout")
+	dir := flag.String("core-directory", "", "original working directory of the imported core")
+	seed := flag.String("seed", "", "initial configuration, used only when the database has no configuration")
+	check := flag.Bool("check-core", false, "validate a core and optional initial configuration without starting services")
+	export := flag.Bool("export-config", false, "export standalone configuration from the stopped database")
 	flag.Parse()
 	syscall.Umask(0077)
+	if *convert {
+		raw, err := readNative(flag.Args())
+		if err != nil {
+			log.Fatal(err)
+		}
+		if *dir != "" {
+			nativePaths(raw, *dir)
+		}
+		c, err := importNative(raw, *domain)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if err = json.NewEncoder(os.Stdout).Encode(c); err != nil {
+			log.Fatal(err)
+		}
+		fmt.Fprintf(os.Stderr, "已读取 %d 个面板入站、%d 名用户，原样保留 %d 个原生入站、%d 条原生路由规则。\n", len(c.Inbounds), len(c.Users), len(c.Native.Inbounds), len(c.Native.Rules))
+		return
+	}
+	if *check || *export {
+		version, err := binaryVersion(*binary)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if *export {
+			if err = exportConfig(*path, version); err != nil {
+				log.Fatal(err)
+			}
+			return
+		}
+		c := initial()
+		if *seed != "" {
+			var err error
+			if c, err = readSeed(*seed); err != nil {
+				log.Fatal(err)
+			}
+		}
+		p := &Panel{binary: *binary, version: version, counts: map[string]*counter{}}
+		if _, err := p.build(c); err != nil {
+			log.Fatal("内核无法加载此配置，请检查版本、配置格式及文件访问权限")
+		}
+		return
+	}
 	server := http.Server{Addr: *addr, ReadTimeout: 15 * time.Second, WriteTimeout: 45 * time.Second, IdleTimeout: time.Minute}
 	if *cert != "" || *key != "" {
 		get, err := certificateLoader(*cert, *key)
@@ -423,7 +481,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	p, err := newPanel(*path, *demo, *binary, *prefix, *domain)
+	p, err := newPanel(*path, *demo, *binary, *prefix, *domain, *seed)
 	if err != nil {
 		log.Fatal(err)
 	}

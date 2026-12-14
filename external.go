@@ -50,6 +50,7 @@ func binaryVersion(path string) (string, error) {
 // Config and the per-process RPC secret are supplied through stdin, never argv.
 type externalCore struct {
 	binary           string
+	legacy           bool
 	data             []byte
 	address, token   string
 	logs             *Journal
@@ -70,8 +71,24 @@ func (p *Panel) prepareExternal(c Config, raw []byte) (*externalCore, error) {
 	}
 	defer l.Close()
 	x := &externalCore{binary: p.binary, logs: &p.logs, address: l.Addr().String(), token: secret(32), tracker: p.makeTracker(c), exited: make(chan struct{}), finished: make(chan struct{})}
-	cfg["services"], _ = json.Marshal([]Object{{"type": "api", "tag": "singui-local", "listen": "127.0.0.1", "listen_port": l.Addr().(*net.TCPAddr).Port, "secret": x.token}})
-	x.data, _ = json.Marshal(cfg)
+	x.legacy = before(p.version, 14)
+	if x.legacy {
+		x.data = raw
+	} else {
+		var services []Object
+		if raw := cfg["services"]; raw != nil {
+			if json.Unmarshal(raw, &services) != nil {
+				return nil, errors.New("原生服务格式无效")
+			}
+			for _, s := range services {
+				if s["type"] == "api" || s["tag"] == "singui-local" {
+					return nil, errors.New("原配置的 API 服务与面板计量接口冲突，未覆盖原配置")
+				}
+			}
+		}
+		cfg["services"], _ = json.Marshal(append(services, Object{"type": "api", "tag": "singui-local", "listen": "127.0.0.1", "listen_port": l.Addr().(*net.TCPAddr).Port, "secret": x.token}))
+		x.data, _ = json.Marshal(cfg)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, x.binary, "check", "-c", "stdin")
@@ -131,6 +148,15 @@ func (x *externalCore) Start() error {
 		return err
 	}
 	x.proc = cmd
+	if x.legacy {
+		go func() { <-x.exited; close(x.finished) }()
+		select {
+		case <-x.exited:
+			return errors.New("sing-box 启动失败，请检查监听地址和权限")
+		case <-time.After(800 * time.Millisecond):
+			return nil
+		}
+	}
 	ready := make(chan error, 1)
 	go func() { defer close(x.finished); x.subscribe(ctx, ready) }()
 	var err error

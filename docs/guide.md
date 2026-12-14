@@ -1,28 +1,57 @@
 # SingUI 使用指南
 
-SingUI 是独立开发的单机管理面板。Go 管理服务使用 SQLite WAL。React 19、TypeScript、Vite 构建的界面、字体和图标均嵌入可执行文件，运行时无需 Node.js 和外部数据库。安装版自动下载并管理官方 sing-box 子进程，独立运行也可使用内置的 1.14.9 内核。
+SingUI 使用 Go、SQLite 和嵌入式 React 界面，运行时无需 Node.js 或外部数据库。安装版由面板管理独立的 sing-box 子进程，手动运行时也可使用内置的 1.14.9 内核。
 
-## 一键安装与升级
+## 系统支持
 
-目标环境为使用 systemd 的 Linux x86_64，建议 Debian 12+ 或 Ubuntu 22.04+，需要 glibc 2.34+。首次安装会创建 singui 系统账户、服务和数据目录。脚本使用 apt 安装缺失的 Python 3、curl、OpenSSL、flock 等工具。指定域名时还需要 Certbot。从 [GitHub Releases](https://github.com/iCyrene093/SingUI/releases) 下载安装包，并用同一版本的 SHA256SUMS 核对。也可以直接按 [README](../README.md#一键安装) 的命令自动下载并校验。
+使用 [一键安装](../README.md#一键安装) 前请准备 curl、CA 证书、tar、gzip、sha256sum 和可执行的临时目录。面板为静态链接的 Linux 程序，提供 amd64、arm64、ARMv7、386 和 riscv64 安装包。复用的外部内核仍须兼容本机系统。
 
-先将域名的 A 记录指向服务器。如有 AAAA 记录，也需指向可访问的服务器。请保持公网 TCP 80 可达且空闲，供 HTTP-01 签发及续期。指定域名表示同意 [Let’s Encrypt 服务条款](https://letsencrypt.org/repository/)。把示例值换成自己的域名和邮箱，邮箱可选。
+安装脚本支持 systemd、OpenRC、使用 `/var/service` 的 runit，以及提供 update-rc.d 和 start-stop-daemon 的 SysVinit。脚本会尝试通过 apt、dnf、yum、apk、pacman、zypper 或 xbps-install 补齐依赖。其他发行版可预装 Python 3.6+、curl 和账户管理工具。域名模式还需要 Certbot、OpenSSL 和续期计划。极简容器没有服务管理器时请手动运行。
+
+## 安装与升级
+
+在终端按提示选择访问方式。
+
+- **域名 HTTPS** 是推荐方式。先将域名 A 记录指向服务器，如有 AAAA 记录也要正确解析。保持公网 TCP 80 可达且空闲，供 Certbot standalone 签发和续期。指定域名即同意 [Let’s Encrypt 服务条款](https://letsencrypt.org/repository/)。此证书保护面板和订阅入口，代理入站的证书需另行配置。
+- **仅本机访问** 是无域名时的默认选项。按安装提示使用 SSH 转发，在本机打开面板。
+- **IP 直连** 需要明确确认。不推荐使用，HTTP 明文传输会让管理员密码、会话、订阅和配置面临被截获或篡改的风险。请只允许可信网络访问。
+
+首次安装随机选择 10000–59999 之间的端口，生成 128 位随机管理路径和管理员初始密码。脚本不会修改防火墙。登录后请修改初始密码。
+
+也可以从 [GitHub Releases](https://github.com/iCyrene093/SingUI/releases) 下载对应架构的自解压包，核对同版本的 SHA256SUMS 后执行。以下示例适用于 x86_64，选一条执行即可。
 
 ```sh
-sudo bash SingUI-linux-amd64.run --domain panel.example.com --email admin@example.com
+sudo sh SingUI-linux-amd64.run
+sudo sh SingUI-linux-amd64.run --domain panel.example.com --email admin@example.com
+sudo sh SingUI-linux-amd64.run --local --core /usr/local/bin/sing-box --config /etc/sing-box
 ```
 
-也可解压 `SingUI-linux-amd64.tar.gz` 后在同目录执行 `sudo bash install.sh --domain panel.example.com`。脚本使用本地随包提供的面板程序，无需连接代码仓库。首次运行随机选择空闲的 10000–59999 端口，生成 128 位随机管理路径与初始密码，输出完整 URL、管理员 admin 和初始密码。请妥善记录并在登录后修改密码。防火墙请按需放行打印出的面板 TCP 端口，建议只允许可信来源。安装脚本不会修改防火墙。
+### 已安装的 sing-box
 
-没有域名时执行 `sudo bash SingUI-linux-amd64.run`。面板只在 127.0.0.1 提供 HTTP，按脚本打印的命令使用 SSH 转发。初次安装时选择访问模式，升级时保持原域名或本机模式。已有手动安装的用户需先备份并停用旧服务，再迁移配置，脚本不会扫描其他目录中的数据库。
+安装时先定位原服务及其运行参数，查找常用路径下的程序和配置。可用 `--core` 和可重复的 `--config` 指定绝对路径，支持单文件和包含多个 JSON 文件的目录。已安装的程序须为 root 持有、其他用户不可写的可执行正式版。脚本复用该版本的副本，不会替换原程序。仅在本地没有内核时，才从 SagerNet/sing-box 获取最新正式版并核对 SHA-256 和版本号。
 
-### 运行与维护
+原程序、配置副本和服务状态保存在 `/var/backups/singui/before-*`。检测到已启用或运行中的独立服务时，接管需输入 `YES`，会短暂中断连接。无人值守部署可用 `--takeover` 明确授权。自动部署优先使用 `--local` 或 `--domain`。IP 直连的非交互参数为 `--ip 服务器IP --accept-http-risk`。
 
-- 执行新版安装包可升级，保留原端口、路径、账户与业务数据库。每次安装和升级均从 SagerNet/sing-box 的 GitHub Releases 获取最新正式版，检查发布标记、SHA-256 摘要和程序版本。校验失败则停止。若服务切换后健康检查失败，升级流程会尝试回滚程序目录。升级前请单独备份数据。
-- 服务通过 systemd 自动启动。程序在 `/opt/singui/current`，旧版本保留在 `/opt/singui/releases`。数据库位于 `/var/lib/singui/singui.db`，安装记录在 `/etc/singui/install.conf`。首次启动成功后删除临时密码文件。服务日志可能含敏感信息。
-- 证书由 Certbot standalone 签发，`singui-renew.timer` 每天检查两次，实际时间有随机偏移。续期成功后部署钩子校验证书和私钥并切换 `/etc/singui/tls`。面板在后续 TLS 握手时加载新证书，无需手动重启。自动 HTTPS 适用于面板及其订阅入口，代理入站的 TLS 配置另行管理。
-- 独立内核通过随机密钥保护的本机 gRPC 接口传递连接事件，面板只使用本机回环地址。内核退出或计量断开时自动尝试恢复。内核与面板的控制接口需兼容。当前实测官方 1.14.9，未来正式版如有接口变更可能需要同步更新面板。
-- 以下检查命令中的域名需替换为实际域名。最后一项用签发机构的测试环境验证续期条件。
+- 导入时按文件名合并配置，面板采用实际选中的内核校验，在接管前检查兼容性。配置或权限不兼容时不会强制换成新版。证书、密钥、规则集等外部文件仍需由系统维护，确保运行账户 singui 可访问，且自行备份。
+- 可完整映射的入站和用户可直接编辑。高级入站、复杂路由及其余选项按原生格式保留，可在「核心管理」查看。原生规则在面板规则前执行，原生入站不参与用户配额和订阅管理。导入后以面板数据库为准，原文件不再同步。
+- 1.10–1.11 使用旧式 DNS 地址，1.10 采用旧式路由出站，1.12 支持过渡期配置，1.13 及之后使用新版 DNS 服务器。无法安全转换的配置需要手工调整。1.10–1.13 不提供本面板使用的连接计量 API，兼容模式保留用户到期控制，禁用流量配额、连接统计和在线人数。完整计量建议使用官方 1.14.9。
+- 重新执行新版安装命令可升级面板。保留现有内核版本、访问方式、端口、管理路径、账号和数据库，不会重新导入旧文件。升级前请另行备份数据库。
+
+## 卸载与恢复
+
+```sh
+sudo /usr/local/sbin/singui-uninstall
+```
+
+指定 `--restore` 可直接恢复安装前的程序、配置、服务运行和自启动状态。若安装前没有内核，卸载后也不留运行中的内核。备份有完整性校验。来自 0.0.1alpha 的旧安装没有接管前的快照，只能保留当前内核或通过已有的外部备份恢复。
+
+指定 `--keep` 会导出卸载时生效的原生配置，保留当前内核版本并配置独立服务。默认位置为 `/opt/sing-box-standalone/config.json`。停止状态的内核保持停止，已禁用或过期的用户不会出现在生效配置中。卸载后面板订阅、流量配额和到期检查均停止。
+
+面板数据归档在 `/var/backups/singui/removed-*`，包括配置和凭据。请保护或妥善清理备份。卸载不会删除系统的 Certbot 账户、证书或共享依赖。
+
+## 运行与维护
+
+程序在 `/opt/singui/current`，数据库在 `/var/lib/singui/singui.db`，安装记录在 `/etc/singui`。systemd 由 `singui-renew.timer` 每天检查两次证书，其他系统使用 cron 或周期任务，请确保调度服务正在运行。续期钩子校验证书和私钥后自动切换，面板无需重启。
 
 ```sh
 sudo systemctl status singui
@@ -50,7 +79,7 @@ sudo certbot renew --dry-run --cert-name singui-panel.example.com
 ## 手动运行与演示
 
 
-Linux amd64 安装包需要 glibc 2.34 或更新版本。选择一个空的、仅管理员可读写的工作目录，以普通用户运行。请勿在其他 sing-box 实例的数据目录中启动。
+解压对应架构的 tar.gz 安装包。选择一个空的、仅管理员可读写的工作目录，以普通用户运行。请勿在其他 sing-box 实例的数据目录中启动。
 
 ```sh
 chmod +x singui
@@ -72,7 +101,7 @@ chmod +x singui
 2. 新建入站。支持 VLESS、VMess、Hysteria2、TUIC、Trojan、AnyTLS、Shadowsocks、Mixed、SOCKS、HTTP。可在创建时添加首个用户。监听地址 :: 通常绑定所有接口，请根据用途收窄监听范围。明文协议仅用于可信网络。使用 TLS 时需提前部署可信证书和私钥，并让进程具有读取权限。低端口可能需要额外的绑定权限。
 3. 在「用户管理」选择一个或多个入站，设置总流量上限及到期日。配额按 1024³ 字节计，0 表示不限，到期日包含当日并按 UTC 结算。没有有效用户的入站不会开启监听。同一面板内入站端口不可重复。
 4. 在「订阅管理」查看二维码、复制单节点或订阅链接。默认返回 sing-box 出站与选择器，客户端按需要提供本地入站。另提供 Clash/Mihomo、原始链接与 Base64 格式，具体协议支持取决于客户端。重置订阅地址会撤销旧地址，已下载的连接凭据需在用户编辑中另行重置。任何拿到有效订阅链接的人都能下载配置。
-5. 在「出站管理」「路由规则」「DNS 设置」管理分流。规则按从上到下的顺序匹配。支持 direct、SOCKS、HTTP、Shadowsocks、VLESS、VMess、Trojan、AnyTLS、TUIC、Hysteria2、selector、urltest 出站。DNS 支持系统、UDP、TCP、TLS、HTTPS。高级 JSON 采用 sing-box 1.14 格式，保存时校验。更换已被引用的标识前先更新依赖。
+5. 在「出站管理」「路由规则」「DNS 设置」管理分流。规则按从上到下的顺序匹配。支持 direct、SOCKS、HTTP、Shadowsocks、VLESS、VMess、Trojan、AnyTLS、TUIC、Hysteria2、selector、urltest 出站。DNS 支持系统、UDP、TCP、TLS、HTTPS。高级 JSON 应符合运行中的 sing-box 版本，保存时校验。更换已被引用的标识前先更新依赖。
 6. 在「核心管理」查看实际生成的内核配置并启停或重启。涉及运行配置的变更会重载内核，现有连接会中断。新配置构建失败时继续运行旧配置，启动失败时尝试回滚。只改面板名称、订阅地址等元数据会保留原有连接。运行状态异常时查看「系统日志」。Ctrl/⌘ + K 搜索功能、用户或入站。
 
 ## 数据与安全
@@ -85,7 +114,7 @@ chmod +x singui
 
 ## 从源码构建
 
-在 Linux 安装 Go 1.26.11 或兼容版本、GCC、GNU Make、Node.js 24 和 npm。SQLite 使用 CGO。构建时需要能访问 npm 和 Go 模块源。
+在 Linux 安装 Go 1.26.11 或兼容版本、GCC、GNU Make、Node.js 24 和 npm。SQLite 使用 CGO，构建发行包还需要静态 C 运行库。构建时需要能访问 npm 和 Go 模块源。
 
 ```sh
 make build

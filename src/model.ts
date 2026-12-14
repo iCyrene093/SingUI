@@ -47,6 +47,7 @@ export type DNS = {
   [key: string]: unknown;
 };
 export type Config = {
+  Native?: { Inbounds: unknown[] | null; Rules: unknown[] | null };
   Version: number;
   Name: string;
   Host: string;
@@ -76,6 +77,7 @@ export type State = {
     Connected: boolean;
   };
   CoreVersion: string;
+  LegacyCore: boolean;
   External: boolean;
   Started: number;
   Series: Point[];

@@ -657,11 +657,14 @@ export function NetworkPage({ ui, page }: { ui: UI; page: string }) {
               <div className="grow">
                 <b>{o.tag}</b>
                 <small>
-                  {o.server || o.type}
+                  {o.server ||
+                    (typeof o.address === "string" ? o.address : o.type)}
                   {o.server_port ? ":" + o.server_port : ""}
                 </small>
               </div>
-              <span className="badge">{o.type.toUpperCase()}</span>
+              <span className="badge">
+                {o.type?.toUpperCase() || "旧版 DNS"}
+              </span>
               <div className="operations row">
                 {(dns || j !== 0) && (
                   <>
@@ -838,7 +841,16 @@ export function System({ ui, core }: { ui: UI; core: boolean }) {
               下载配置
             </button>
           </div>
-          <small>此文件包含敏感凭据。没有有效用户的入站不会监听端口。</small>
+          {c.Native && (
+            <small>
+              已导入本机配置。另有 {c.Native.Inbounds?.length ?? 0} 个原生入站和{" "}
+              {c.Native.Rules?.length ?? 0}{" "}
+              条优先匹配的原生规则按原样运行，面板配额仅对托管用户生效。修改原文件不会同步到面板。
+            </small>
+          )}
+          <small>
+            此文件包含敏感凭据。面板托管的入站没有有效用户时会停止监听。
+          </small>
           <pre>{raw}</pre>
         </section>
       </div>

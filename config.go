@@ -34,6 +34,7 @@ type Rule struct {
 	Enabled              bool
 }
 type Config struct {
+	Native                            *NativeConfig `json:",omitempty"`
 	Version                           int
 	Name, Host, BaseURL, Level, Final string
 	Running                           bool
@@ -70,10 +71,19 @@ func (c *Config) prepare() error {
 			return errors.New("订阅服务地址必须为完整的 HTTP 或 HTTPS 地址")
 		}
 	}
-	if !slices.Contains([]string{"debug", "info", "warn", "error"}, c.Level) {
+	if !slices.Contains([]string{"debug", "info", "warn", "error"}, c.Level) && !(c.Native != nil && slices.Contains([]string{"trace", "fatal", "panic"}, c.Level)) {
 		return errors.New("日志级别无效")
 	}
 	tags := map[string]bool{"direct": true}
+	if c.Native != nil {
+		endpoints, _ := c.Native.Extra["endpoints"].([]any)
+		for _, v := range endpoints {
+			e, _ := v.(Object)
+			if t := str(e, "tag"); t != "" {
+				tags[t] = true
+			}
+		}
+	}
 	for _, o := range c.Outbounds {
 		tag, _ := o["tag"].(string)
 		if tag == "" || tag == "reject" || tags[tag] {
@@ -307,6 +317,9 @@ func (c Config) render(usage map[string]int64) ([]byte, error) {
 			a["outbound"] = r.Target
 		}
 		rules = append(rules, a)
+	}
+	if c.Native != nil {
+		return c.Native.render(c, in, rules)
 	}
 	out := append([]Object{{"type": "direct", "tag": "direct"}}, c.Outbounds...)
 	route := Object{"rules": rules, "final": c.Final}

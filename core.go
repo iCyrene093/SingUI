@@ -82,7 +82,7 @@ func (t *tracker) RoutedFlow(context.Context, adapter.InboundContext, adapter.Ru
 }
 
 func (p *Panel) build(c Config) (coreService, error) {
-	data, err := c.render(p.usage)
+	data, err := c.renderFor(p.usage, p.version)
 	if err != nil {
 		return nil, err
 	}
@@ -182,8 +182,8 @@ func (p *Panel) allowedSet() map[string]bool {
 // Keep existing connections when only panel metadata changes.
 func (p *Panel) apply(c Config) error {
 	if c.Running == (p.started != 0) && maps.Equal(p.active, p.allowedSet()) {
-		old, _ := p.cfg.render(p.usage)
-		next, err := c.render(p.usage)
+		old, _ := p.cfg.renderFor(p.usage, p.version)
+		next, err := c.renderFor(p.usage, p.version)
 		if err != nil {
 			return err
 		}

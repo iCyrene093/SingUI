@@ -1,0 +1,1110 @@
+"""Install or remove SingUI. This program runs from a verified release as root."""
+
+import argparse
+import contextlib
+import fcntl
+import hashlib
+import ipaddress
+import json
+import os
+import platform
+import pwd
+import re
+import secrets
+import shlex
+import shutil
+import socket
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+BASE = Path("/opt/singui")
+CURRENT = BASE / "current"
+DATA = Path("/var/lib/singui")
+ETC = Path("/etc/singui")
+RECORD = ETC / "install.conf"
+META = ETC / "install.json"
+BACKUPS = Path("/var/backups/singui")
+UNINSTALL = Path("/usr/local/sbin/singui-uninstall")
+HOOK = Path("/etc/letsencrypt/renewal-hooks/deploy/90-singui")
+SYSTEMD = Path("/etc/systemd/system")
+ORIGINAL = "sing-box"
+STANDALONE = "sing-box-standalone"
+KEEP = Path("/opt/sing-box-standalone")
+DOMAIN = re.compile(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
+DEVNULL = subprocess.DEVNULL
+
+
+def fail(message):
+    raise RuntimeError(message)
+
+
+def run(*args, **kw):
+    return subprocess.run([str(x) for x in args], check=kw.pop("check", True), **kw)
+
+
+def output(*args):
+    return run(*args, stdout=subprocess.PIPE, stderr=DEVNULL, check=False).stdout.decode().strip()
+
+
+def ask(question):
+    try:
+        return input(question).strip()
+    except EOFError:
+        fail("没有交互终端，已取消。自动安装可显式指定 --domain 或 --local。")
+
+
+def atomic(path, data, mode=0o600, group=None):
+    path.parent.mkdir(exist_ok=True, parents=True)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data if isinstance(data, bytes) else data.encode())
+        if group is not None:
+            os.chown(tmp, 0, group)
+        os.chmod(tmp, mode)
+        os.replace(tmp, str(path))
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def digest(path):
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for part in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(part)
+    return h.hexdigest()
+
+
+def ensure(program, package=None):
+    if shutil.which(program):
+        return
+    pkg = package or program
+    for mgr, flags in [
+        ("apt-get", "install -y"),
+        ("dnf", "install -y"),
+        ("yum", "install -y"),
+        ("apk", "add --no-cache"),
+        ("pacman", "-S --needed --noconfirm"),
+        ("zypper", "-n install"),
+        ("xbps-install", "-Sy"),
+    ]:
+        if shutil.which(mgr):
+            if mgr == "apt-get":
+                run(mgr, "update", "-qq")
+            if mgr == "apk" and program == "useradd":
+                pkg = "shadow"
+            run(mgr, *flags.split(), pkg)
+            if shutil.which(program):
+                return
+            break
+    fail("请先安装 " + program)
+
+
+def architecture():
+    machine = platform.machine()
+    if re.match("i.86$", machine):
+        return "386"
+    name = {
+        "x86_64": "amd64",
+        "amd64": "amd64",
+        "aarch64": "arm64",
+        "arm64": "arm64",
+        "armv7l": "armv7",
+        "armv8l": "armv7",
+        "riscv64": "riscv64",
+    }.get(machine)
+    if not name:
+        fail("未知架构，使用 --core 指定本机 sing-box。")
+    return name
+
+
+def download(url, target):
+    run(
+        "curl",
+        "-q",
+        "-fsSL",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--retry",
+        "3",
+        "--connect-timeout",
+        "15",
+        "--max-time",
+        "300",
+        url,
+        "-o",
+        target,
+    )
+
+
+def get_core(dst, tmp):
+    print("未找到本地内核，正在下载 sing-box 最新正式版…")
+    download("https://api.github.com/repos/SagerNet/sing-box/releases/latest", tmp / "release.json")
+    r = json.loads((tmp / "release.json").read_text())
+    tag = r["tag_name"]
+    if r["draft"] or r["prerelease"] or not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+        fail("拒绝非正式版内核")
+    name = "sing-box-" + tag[1:] + "-linux-" + architecture()
+    asset = next((a for a in r["assets"] if a["name"] == name + ".tar.gz"), {})
+    checksum = asset.get("digest") or ""
+    if not re.fullmatch("sha256:[a-f0-9]{64}", checksum):
+        fail("缺少对应内核或 SHA-256 摘要")
+    archive = tmp / "core.tgz"
+    download(
+        "https://github.com/SagerNet/sing-box/releases/download/" + tag + "/" + name + ".tar.gz", archive
+    )
+    if "sha256:" + digest(archive) != checksum:
+        fail("内核 SHA-256 校验失败")
+    with tarfile.open(str(archive), "r:gz") as tar:
+        for entry, target in [("sing-box", dst / "sing-box"), ("LICENSE", dst / "LICENSE.sing-box")]:
+            member = tar.getmember(name + "/" + entry)
+            if not member.isfile():
+                fail("发布包内容无效")
+            with tar.extractfile(member) as src, target.open("wb") as f:
+                shutil.copyfileobj(src, f)
+    (dst / "sing-box").chmod(0o755)
+    return tag[1:]
+
+
+def init_type():
+    if Path("/run/systemd/system").is_dir() and shutil.which("systemctl"):
+        return "systemd"
+    if shutil.which("rc-service") and shutil.which("rc-update"):
+        return "openrc"
+    if shutil.which("sv") and Path("/var/service").is_dir() and shutil.which("chpst"):
+        return "runit"
+    if shutil.which("service") and shutil.which("update-rc.d") and shutil.which("start-stop-daemon"):
+        return "sysv"
+    fail("未检测到 systemd、OpenRC、runit 或支持 update-rc.d 的 SysVinit，未修改原服务。")
+
+
+def service_path(name):
+    if INIT == "systemd":
+        return SYSTEMD / (name + ".service")
+    if INIT == "runit":
+        return Path("/etc/sv") / name / "run"
+    return Path("/etc/init.d") / name
+
+
+def service(name, action, strict=True):
+    if INIT == "systemd":
+        cmd = ["systemctl", action, name + ".service"]
+    elif INIT == "openrc":
+        if action in ("enable", "disable"):
+            cmd = ["rc-update", "add" if action == "enable" else "del", name, "default"]
+        else:
+            cmd = ["rc-service", name, action]
+    elif INIT == "runit":
+        link = Path("/var/service") / name
+        if action == "enable":
+            if not link.is_symlink():
+                link.symlink_to(service_path(name).parent)
+            # runsvdir discovers new links asynchronously.
+            for _ in range(60):
+                if (link / "supervise/ok").exists():
+                    break
+                time.sleep(0.2)
+            return
+        if action == "disable":
+            if link.is_symlink():
+                link.unlink()
+            return
+        cmd = ["sv", "-w", "25", action, link]
+    elif action in ("enable", "disable"):
+        cmd = (
+            ["update-rc.d", name, "defaults"]
+            if action == "enable"
+            else ["update-rc.d", "-f", name, "remove"]
+        )
+    else:
+        cmd = ["service", name, action]
+    return run(*cmd, check=strict, stdout=DEVNULL, stderr=None if strict else DEVNULL)
+
+
+def status(name):
+    if INIT == "systemd":
+        active = output("systemctl", "is-active", name + ".service")
+        enabled = output("systemctl", "is-enabled", name + ".service")
+        return active in ("active", "activating", "reloading"), enabled in ("enabled", "enabled-runtime")
+    if INIT == "runit":
+        link = Path("/var/service") / name
+        return link.exists() and output("sv", "status", link).startswith("run:"), link.exists()
+    active = service_path(name).exists() and service(name, "status", False).returncode == 0
+    enabled = (
+        (Path("/etc/runlevels/default") / name).exists()
+        if INIT == "openrc"
+        else any(Path("/etc").glob("rc*.d/S*" + name))
+    )
+    return active, enabled
+
+
+def reload_services():
+    if INIT == "systemd":
+        run("systemctl", "daemon-reload")
+
+
+def write_service(name, command, work, bootstrap=False):
+    path = service_path(name)
+    if INIT == "systemd":
+        env = "EnvironmentFile=-/etc/singui/bootstrap" if bootstrap else ""
+        data = f"""[Unit]
+Description={name}
+After=network-online.target
+Wants=network-online.target
+[Service]
+User=singui
+Group=singui
+WorkingDirectory={work}
+{env}
+ExecStart={" ".join(map(str, command))}
+Restart=on-failure
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=30
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths={work}
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+[Install]
+WantedBy=multi-user.target
+"""
+        atomic(path, data, 0o644)
+        return
+    cmd = " ".join(shlex.quote(str(x)) for x in command)
+    env = (
+        'if [ -r /etc/singui/bootstrap ]; then read -r envline < /etc/singui/bootstrap; export "$envline"; fi'
+        if bootstrap
+        else ""
+    )
+    if INIT == "openrc":
+        data = f"""#!/sbin/openrc-run
+command="{command[0]}"
+command_args="{" ".join(map(str, command[1:]))}"
+command_user="singui:singui"
+directory="{work}"
+command_background=true
+pidfile="/run/{name}.pid"
+{env}
+depend() {{ need net; }}
+"""
+    elif INIT == "runit":
+        data = f"""#!/bin/sh
+set -e
+cd {work}
+{env}
+exec chpst -u singui:singui {cmd}
+"""
+    else:
+        data = f"""#!/bin/sh
+### BEGIN INIT INFO
+# Provides: {name}
+# Required-Start: $network $local_fs
+# Required-Stop: $network $local_fs
+# Default-Start: 2 3 4 5
+# Default-Stop: 0 1 6
+# Short-Description: {name}
+### END INIT INFO
+set -e
+pid=/run/{name}.pid
+{env}
+case "$1" in
+ start) start-stop-daemon --start --oknodo --background --make-pidfile --pidfile "$pid" --chuid singui:singui --chdir {work} --startas {command[0]} -- {" ".join(map(str, command[1:]))} ;;
+ stop) start-stop-daemon --stop --oknodo --retry TERM/25/KILL/5 --remove-pidfile --pidfile "$pid" --user singui ;;
+ restart) "$0" stop; "$0" start ;;
+ status) start-stop-daemon --status --pidfile "$pid" --user singui ;;
+ *) exit 2 ;;
+esac
+"""
+    path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    atomic(path, data, 0o755)
+
+
+def access(args, previous):
+    if previous is not None:
+        if args.domain or args.local or args.ip:
+            fail("升级将保留已有访问方式，请直接运行安装命令。")
+        if previous.startswith("ip:"):
+            return "ip", str(ipaddress.ip_address(previous[3:]))
+        if not previous:
+            return "local", "127.0.0.1"
+        args.domain = previous
+    if args.local:
+        return "local", "127.0.0.1"
+    domain = args.domain
+    if not domain and not args.ip:
+        domain = ask("请输入面板域名（推荐 HTTPS，自动签发并续期证书；回车选择无域名模式）\n> ")
+        if not domain:
+            choice = ask(
+                "1. 仅本机访问，通过 SSH 转发（默认）\n2. IP 直连，HTTP 明文传输（不推荐）\n请选择 [1/2]："
+            )
+            if choice in ("", "1"):
+                return "local", "127.0.0.1"
+            if choice != "2":
+                fail("无效选择，已取消")
+    if domain:
+        domain = domain.lower()
+        if not DOMAIN.fullmatch(domain):
+            fail("域名格式无效。请仅填写域名，不含 IP、协议、路径或端口。")
+        return "https", domain
+    print(
+        "警告：不推荐通过 IP 直接访问！HTTP 不加密，管理员账号、密码、会话、订阅和配置数据可能被截获或篡改。建议使用域名 HTTPS 或 SSH 转发。"
+    )
+    if (
+        not args.accept_http_risk
+        and ask("确认承担风险并开放明文访问，请输入 YES（默认取消）：") != "YES"
+    ):
+        fail("未确认风险，未开放 HTTP 端口。")
+    ip = args.ip
+    if not ip:
+        guess = ""
+        with contextlib.suppress(OSError), socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.0.2.1", 80))
+            guess = s.getsockname()[0]
+        ip = ask("服务器 IP（使用 NAT 时请填写公网 IP） [" + guess + "]：") or guess
+    addr = ipaddress.ip_address(ip)
+    if addr.is_unspecified or addr.is_multicast or "%" in ip:
+        fail("请填写有效的服务器 IP")
+    return "ip", str(addr)
+
+
+def new_port(ipv6):
+    for _ in range(512):
+        port = 10000 + secrets.randbelow(50000)
+        with socket.socket(socket.AF_INET6 if ipv6 else socket.AF_INET) as s:
+            try:
+                s.bind(("::" if ipv6 else "", port))
+                return port
+            except OSError:
+                continue
+    fail("未找到空闲端口")
+
+
+def discover(args, active):
+    # Read argv as data. Never execute service definitions or source shell config.
+    argv = []
+    work = None
+    pid = ""
+    if INIT == "systemd":
+        pid = output("systemctl", "show", "-p", "MainPID", "--value", ORIGINAL + ".service")
+        if active and pid.isdigit() and int(pid) > 1 and Path("/proc", pid, "cmdline").exists():
+            argv = Path("/proc", pid, "cmdline").read_bytes().decode().strip("\0").split("\0")
+            work = Path("/proc", pid, "cwd").resolve()
+        else:
+            value = output("systemctl", "show", "-p", "ExecStart", "--value", ORIGINAL + ".service")
+            match = re.search(r"argv\[\]=(.*?)\s*;", value)
+            if match:
+                argv = shlex.split(match.group(1))
+            wd = output("systemctl", "show", "-p", "WorkingDirectory", "--value", ORIGINAL + ".service")
+            if wd.startswith("/"):
+                work = Path(wd)
+    if not argv or not active:
+        matches = []
+        for proc in Path("/proc").glob("[0-9]*"):
+            with contextlib.suppress(OSError, UnicodeError):
+                if (proc / "comm").read_text().strip() == "sing-box" and (proc / "cmdline").read_bytes():
+                    matches.append(proc)
+        if matches and not active:
+            fail("检测到未由目标服务管理的运行中 sing-box，请先停止该实例并指定 --config。")
+        if len(matches) > 1:
+            fail("检测到多个活跃内核，无法安全自动接管。")
+        if len(matches) == 1:
+            proc = matches[0]
+            argv = (proc / "cmdline").read_bytes().decode().strip("\0").split("\0")
+            work = (proc / "cwd").resolve()
+    candidates = [
+        shutil.which("sing-box"),
+        "/usr/local/bin/sing-box",
+        "/usr/bin/sing-box",
+        "/usr/local/sbin/sing-box",
+        "/opt/sing-box/sing-box",
+        "/usr/local/sing-box/sing-box",
+        "/opt/sing-box/bin/sing-box",
+        "/usr/local/lib/sing-box/sing-box",
+    ]
+    if ORIGINAL == STANDALONE:
+        candidates.insert(0, str(KEEP / "sing-box"))
+        work = KEEP / "data"
+    if argv and Path(argv[0]).name == "sing-box":
+        preferred = shutil.which(argv[0]) or argv[0]
+        if not args.core and not Path(preferred).is_file():
+            fail("原服务的可执行文件不可用，请用 --core 指定正确路径。")
+        candidates.insert(0, preferred)
+    if args.core:
+        if not args.core.is_absolute():
+            fail("--core 必须使用绝对路径")
+        candidates = [args.core]
+    core = next((Path(x).resolve() for x in candidates if x and Path(x).is_file()), None)
+    if (args.core or active) and not core:
+        fail("无法定位原内核，请用 --core 指定绝对路径，不会下载替换。")
+    paths = []
+    opts = iter(argv[1:])
+    for token in opts:
+        flag, sep, value = token.partition("=")
+        if flag not in ("-D", "--directory", "-c", "--config", "-C", "--config-directory"):
+            continue
+        if not sep:
+            value = next(opts, "")
+        if flag in ("-D", "--directory"):
+            if Path(value).is_absolute():
+                work = Path(value)
+        else:
+            paths.append(value)
+    if args.config:
+        if not all(path.is_absolute() for path in args.config):
+            fail("--config 必须使用绝对路径")
+        paths = args.config
+    if not paths and ORIGINAL == STANDALONE:
+        paths = [KEEP / "config.json"]
+    if not paths and core and (core.parent / "config.json").is_file() and core.parent.name == "sing-box":
+        paths = [core.parent / "config.json"]
+    if not paths and (work and (work / "config.json").is_file()):
+        paths = [work / "config.json"]
+    if not paths:
+        for x in (
+            "/etc/sing-box",
+            "/usr/local/etc/sing-box",
+            "/usr/local/sing-box/etc/sing-box",
+            "/opt/sing-box/config.json",
+            "/usr/local/sing-box/config.json",
+            "/etc/sing-box.json",
+        ):
+            p = Path(x)
+            if p.is_file() or p.is_dir() and any(p.glob("*.json")):
+                paths = [p]
+                break
+    files = []
+    for path in paths:
+        p = Path(path)
+        if not p.is_absolute():
+            p = (work or Path.cwd()) / p
+        found = sorted(p.glob("*.json")) if p.is_dir() else [p]
+        if not found or not all(f.is_file() for f in found):
+            fail("找不到配置文件 " + str(p) + "，请使用 --config 指定。")
+        files.extend(found)
+    if active and not files:
+        fail("未定位到原服务配置，请指定 --config，未停止原服务。")
+    if not work:
+        work = files[0].parent if files else DATA
+    return core, sorted(set(files)), work
+
+
+def snapshot(core, files, active, enabled):
+    BACKUPS.mkdir(mode=0o700, parents=True, exist_ok=True)
+    folder = Path(tempfile.mkdtemp(prefix="before-", dir=str(BACKUPS)))
+    records = []
+    for i, src in enumerate(([core] if core else []) + files):
+        actual = src.resolve()
+        info = actual.stat()
+        dest = folder / f"{i:08d}"
+        shutil.copyfile(str(actual), str(dest))
+        records.append(
+            {
+                "path": str(actual),
+                "file": dest.name,
+                "sha256": digest(dest),
+                "uid": info.st_uid,
+                "gid": info.st_gid,
+                "mode": stat.S_IMODE(info.st_mode),
+            }
+        )
+    manifest = {
+        "files": records,
+        "active": active,
+        "enabled": enabled,
+        "core": str(core or ""),
+        "init": INIT,
+        "service": ORIGINAL,
+    }
+    atomic(folder / "manifest.json", json.dumps(manifest, indent=2))
+    print("已备份安装前的内核、配置和服务状态到", folder)
+    return str(folder)
+
+
+def load_backup(meta):
+    folder = Path(meta["backup"])
+    if folder.parent != BACKUPS or folder.is_symlink() or not folder.name.startswith("before-"):
+        fail("原始备份位置无效")
+    if meta.get("manifest_sha256") != digest(folder / "manifest.json"):
+        fail("安装前的备份清单校验失败，未修改任何服务。")
+    manifest = json.loads((folder / "manifest.json").read_text())
+    for item in manifest["files"]:
+        if digest(folder / item["file"]) != item["sha256"]:
+            fail("原始备份损坏，已取消卸载")
+    return folder, manifest
+
+
+def restore_files(folder, manifest):
+    for item in manifest["files"]:
+        path = Path(item["path"])
+        if path.is_file() and digest(path) == item["sha256"]:
+            continue
+        if path.is_symlink():
+            fail("原路径已变成符号链接，拒绝覆盖 " + str(path))
+        atomic(path, (folder / item["file"]).read_bytes(), item["mode"] & 0o777)
+        os.chown(str(path), item["uid"], item["gid"])
+
+
+def account():
+    try:
+        user = pwd.getpwnam("singui")
+        if user.pw_uid == 0 or user.pw_dir != str(DATA):
+            fail("已有同名系统用户，请先核对 singui 账户。")
+    except KeyError:
+        if shutil.which("apk") and not shutil.which("useradd"):
+            run("addgroup", "-S", "singui")
+            run("adduser", "-S", "-D", "-H", "-G", "singui", "-h", DATA, "-s", "/sbin/nologin", "singui")
+        else:
+            ensure("useradd", "shadow-utils")
+            run(
+                "useradd",
+                "--system",
+                "--user-group",
+                "--home-dir",
+                DATA,
+                "--no-create-home",
+                "--shell",
+                shutil.which("nologin") or "/bin/false",
+                "singui",
+            )
+        user = pwd.getpwnam("singui")
+    for folder, mode, uid, gid in [
+        (BASE, 0o755, 0, 0),
+        (BASE / "releases", 0o755, 0, 0),
+        (ETC, 0o750, 0, user.pw_gid),
+        (DATA, 0o700, user.pw_uid, user.pw_gid),
+    ]:
+        if folder.is_symlink():
+            fail("安装目录不可为符号链接：" + str(folder))
+        folder.mkdir(parents=True, exist_ok=True)
+        os.chown(str(folder), uid, gid)
+        folder.chmod(mode)
+    return user
+
+
+def as_user(*cmd, **kw):
+    user = pwd.getpwnam("singui")
+
+    def drop():
+        os.setgroups([])
+        os.setgid(user.pw_gid)
+        os.setuid(user.pw_uid)
+
+    return run(
+        *cmd,
+        cwd=str(DATA),
+        preexec_fn=drop,
+        env={"HOME": str(DATA), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"},
+        **kw,
+    )
+
+
+def certificate(domain, email):
+    if HOOK.exists() and not RECORD.exists() and not (ETC / "lineage").exists():
+        fail("证书续期钩子路径已被占用，未覆盖。")
+    ensure("certbot")
+    ensure("openssl")
+    name = "singui-" + domain
+    lineage = "/etc/letsencrypt/live/" + name
+    contact = ["--email", email] if email else ["--register-unsafely-without-email"]
+    run(
+        "certbot",
+        "certonly",
+        "--non-interactive",
+        "--standalone",
+        "--agree-tos",
+        "--keep-until-expiring",
+        "--cert-name",
+        name,
+        "-d",
+        domain,
+        *contact,
+    )
+    atomic(ETC / "lineage", lineage + "\n")
+    atomic(HOOK, (ROOT / "scripts/renew.sh").read_bytes(), 0o700)
+    run(HOOK, env=dict(os.environ, RENEWED_LINEAGE=lineage))
+    cmd = shutil.which("certbot") + " renew --quiet --cert-name " + name
+    if INIT == "systemd":
+        atomic(
+            SYSTEMD / "singui-renew.service",
+            f"""[Unit]
+Description=Renew SingUI certificate
+After=network-online.target
+[Service]
+Type=oneshot
+ExecStart={cmd}
+""",
+            0o644,
+        )
+        atomic(
+            SYSTEMD / "singui-renew.timer",
+            """[Unit]
+Description=Check SingUI certificate twice a day
+[Timer]
+OnCalendar=*-*-* 03,15:00:00
+RandomizedDelaySec=1h
+Persistent=true
+[Install]
+WantedBy=timers.target
+""",
+            0o644,
+        )
+        reload_services()
+        run("systemctl", "enable", "--now", "singui-renew.timer")
+    elif Path("/etc/periodic/daily").is_dir():
+        atomic(Path("/etc/periodic/daily/singui-renew"), "#!/bin/sh\nexec " + cmd + "\n", 0o755)
+        if INIT == "openrc" and not status("crond")[0]:
+            service("crond", "enable")
+            service("crond", "start")
+    else:
+        if not (shutil.which("cron") or shutil.which("crond")):
+            if shutil.which("apt-get"):
+                ensure("cron")
+            else:
+                ensure("crond", "cronie")
+        atomic(Path("/etc/cron.d/singui-renew"), "37 3,15 * * * root " + cmd + "\n", 0o644)
+        for scheduler in ("cron", "crond", "cronie"):
+            if service_path(scheduler).exists():
+                if not status(scheduler)[0]:
+                    service(scheduler, "enable")
+                    service(scheduler, "start")
+                break
+        else:
+            print("已安装续期计划，请确保系统 cron 服务运行。")
+
+
+def activate(folder):
+    link = BASE / ("current-" + secrets.token_hex(8))
+    link.symlink_to(folder)
+    link.replace(CURRENT)
+
+
+def ready(host, port, prefix, mode):
+    if mode == "https":
+        url = f"https://{host}:{port}{prefix}/ready"
+        opts = ["--resolve", f"{host}:{port}:127.0.0.1"]
+    else:
+        loop = "[::1]" if ":" in host else "127.0.0.1"
+        url = f"http://{loop}:{port}{prefix}/ready"
+        opts = []
+    for _ in range(35):
+        if output("curl", "-q", "-fsS", "--noproxy", "*", "--max-time", "2", *opts, url) == "ready":
+            return
+        time.sleep(1)
+    fail("面板或内核未通过启动检查，请检查服务日志。")
+
+
+def save_service(name):
+    path = service_path(name)
+    return path.read_bytes() if path.exists() else None
+
+
+def unlink(path):
+    with contextlib.suppress(FileNotFoundError):
+        path.unlink()
+
+
+def original_state(manifest):
+    if manifest["enabled"]:
+        service(ORIGINAL, "enable")
+    if manifest["active"]:
+        service(ORIGINAL, "start")
+        time.sleep(1)
+        if not status(ORIGINAL)[0]:
+            fail("原服务未能正常启动，请检查原服务日志。")
+
+
+def install(args):
+    global ORIGINAL, STANDALONE, KEEP
+    upgrade = RECORD.is_file()
+    previous = None
+    meta = {}
+    if upgrade:
+        parts = RECORD.read_text().strip().split()
+        if (
+            len(parts) not in (2, 3)
+            or not re.fullmatch("/[a-f0-9]{32}", parts[1])
+            or not 1024 <= int(parts[0]) <= 65535
+        ):
+            fail("安装记录无效")
+        port, prefix = int(parts[0]), parts[1]
+        previous = parts[2] if len(parts) == 3 else ""
+        if META.exists():
+            meta = json.loads(META.read_text())
+            load_backup(meta)
+        if args.config or args.core:
+            fail("升级只复用现有版本和数据库，不能覆盖导入。")
+    elif any(p.exists() for p in [DATA / "singui.db", CURRENT, service_path("singui"), UNINSTALL, META]):
+        fail("发现其他 SingUI 安装，拒绝覆盖。")
+    mode, host = access(args, previous)
+    if args.email and (mode != "https" or not re.fullmatch(r"[\w.+-]+@[\w.-]+\.[a-zA-Z]+", args.email)):
+        fail("请检查域名及邮箱参数")
+    ensure("curl")
+    active, enabled = False, False
+    if upgrade:
+        core = (CURRENT / "sing-box").resolve()
+        files, work = [], DATA
+        if not core.is_file():
+            fail("已安装的 SingUI 内核丢失，请从备份恢复，未替换现有版本。")
+    else:
+        if any(status("sing-box-retained")) and (Path("/opt/sing-box-retained/config.json")).is_file():
+            STANDALONE = "sing-box-retained"
+            KEEP = Path("/opt") / STANDALONE
+        if service_path(STANDALONE).exists() and (KEEP / "config.json").is_file():
+            if any(status(ORIGINAL)):
+                fail("检测到多套独立服务，请先确认需要接管的实例。")
+            ORIGINAL = STANDALONE
+        active, enabled = status(ORIGINAL)
+        core, files, work = discover(args, active)
+        if core:
+            print("将复用本地内核", core)
+        for f in files:
+            print("将导入配置", f)
+        if active or enabled:
+            print("检测到独立 sing-box 服务。接管将停止原服务、取消原自启动并短暂中断连接。卸载可恢复。")
+            if not args.takeover and ask("确认接管请输入 YES（默认取消）：") != "YES":
+                fail("已取消，原服务未改变。")
+        port, prefix = new_port(":" in host), "/" + secrets.token_hex(16)
+    if core:
+        st = core.stat()
+        if st.st_uid != 0 or st.st_mode & 0o022 or not os.access(str(core), os.X_OK):
+            fail("本地内核须由 root 持有、不可由其他用户写入且可执行，未下载替换。")
+    user = account()
+    release = Path(tempfile.mkdtemp(prefix="panel-", dir=str(BASE / "releases")))
+    release.chmod(0o755)
+    for source in (ROOT / "singui", ROOT / "scripts/installer.py"):
+        shutil.copyfile(str(source), str(release / source.name))
+        (release / source.name).chmod(0o755 if source.name == "singui" else 0o644)
+    expected = ""
+    if not meta:
+        # A 0.0.1alpha installation has no pre-panel inventory. Preserve its core and database.
+        backup = (
+            snapshot(core, files, active, enabled) if not upgrade else snapshot(None, [], False, False)
+        )
+        meta = {
+            "backup": backup,
+            "legacy": upgrade,
+            "manifest_sha256": digest(Path(backup) / "manifest.json"),
+        }
+    if core:
+        # Use the verified snapshot where possible, even if a package upgrade races installation.
+        source = Path(meta["backup"]) / "00000000" if not upgrade else core
+        shutil.copyfile(str(source), str(release / "sing-box"))
+        (release / "sing-box").chmod(0o755)
+        if (core.parent / "LICENSE.sing-box").is_file():
+            shutil.copyfile(str(core.parent / "LICENSE.sing-box"), str(release / "LICENSE.sing-box"))
+    else:
+        with tempfile.TemporaryDirectory() as tmp:
+            expected = get_core(release, Path(tmp))
+    first = (
+        as_user(release / "sing-box", "version", stdout=subprocess.PIPE, timeout=10)
+        .stdout.decode()
+        .partition("\n")[0]
+    )
+    match = re.fullmatch(r"sing-box version (\d+\.\d+\.\d+)", first.strip())
+    if not match or expected and match[1] != expected:
+        fail("检测到非正式版或版本不匹配，未替换本地内核。")
+    version = match[1]
+    print("使用 sing-box", version)
+    if tuple(map(int, version.split("."))) < (1, 14, 0):
+        print("兼容模式：此版本不提供计量 API，不支持流量配额和连接统计。")
+    seed = []
+    if files:
+        offset = 1 if core else 0
+        sources = [Path(meta["backup"]) / f"{i:08d}" for i in range(offset, offset + len(files))]
+        converted = run(
+            release / "singui",
+            "-import-config",
+            "-domain",
+            host,
+            "-core-directory",
+            work,
+            "--",
+            *sources,
+            stdout=subprocess.PIPE,
+        ).stdout
+        if len(converted) > 4 * 1024 * 1024:
+            fail("原配置超出面板编辑上限，请先精简配置。")
+        atomic(release / "import.json", converted, 0o640, user.pw_gid)
+        seed = ["-seed", release / "import.json"]
+    # Check as the service identity before touching the existing service.
+    as_user(release / "singui", "-check-core", "-core", release / "sing-box", *seed, timeout=30)
+    tls = []
+    if mode == "https":
+        certificate(host, args.email)
+        tls = ["-tls-cert", ETC / "tls/cert.pem", "-tls-key", ETC / "tls/key.pem"]
+    listen = "127.0.0.1" if mode == "local" else ("[::]" if ":" in host else "0.0.0.0")
+    bootstrap = ETC / "bootstrap"
+    if not (DATA / "singui.db").exists() and not bootstrap.exists():
+        atomic(bootstrap, "SINGUI_PASSWORD=" + secrets.token_hex(16) + "\n", 0o640, user.pw_gid)
+    old = CURRENT.resolve() if CURRENT.exists() else None
+    old_service = save_service("singui")
+    old_active, old_enabled = status("singui")
+    cmd = [
+        CURRENT / "singui",
+        "-listen",
+        f"{listen}:{port}",
+        "-base-path",
+        prefix,
+        "-core",
+        CURRENT / "sing-box",
+        "-domain",
+        host,
+        *tls,
+    ]
+    if seed:
+        cmd.extend(["-seed", CURRENT / "import.json"])
+    takeover = False
+    switched = False
+    try:
+        if active:
+            service(ORIGINAL, "stop")
+            takeover = True
+        if enabled:
+            service(ORIGINAL, "disable")
+            takeover = True
+        switched = True
+        write_service("singui", cmd, DATA, True)
+        activate(release)
+        reload_services()
+        service("singui", "enable")
+        service("singui", "restart" if old_active else "start")
+        ready(host, port, prefix, mode)
+        if seed:
+            # Once imported, future restarts rely exclusively on the database.
+            write_service("singui", cmd[:-2], DATA, True)
+            reload_services()
+        atomic(UNINSTALL, (ROOT / "scripts/uninstall.sh").read_bytes(), 0o755)
+        atomic(META, json.dumps(meta))
+        address = host if mode == "https" else ("ip:" + host if mode == "ip" else "")
+        atomic(RECORD, f"{port} {prefix} {address}\n")
+    except BaseException:
+        if switched:
+            service("singui", "stop", False)
+            if not old_enabled:
+                service("singui", "disable", False)
+            if old:
+                activate(old)
+            else:
+                unlink(CURRENT)
+            if old_service:
+                atomic(service_path("singui"), old_service, 0o644 if INIT == "systemd" else 0o755)
+            else:
+                unlink(service_path("singui"))
+            reload_services()
+            if old_active:
+                service("singui", "start", False)
+        if takeover:
+            original_state({"active": active, "enabled": enabled})
+        if not upgrade and DATA.exists():
+            if mode == "https":
+                disable_renewal()
+            failed = Path(tempfile.mkdtemp(prefix="failed-", dir=str(BACKUPS)))
+            for path in (DATA, ETC):
+                if path.exists():
+                    shutil.move(str(path), str(failed / path.name if path == DATA else failed / "etc"))
+            unlink(UNINSTALL)
+            print("安装未完成，保留现场于", failed)
+        raise
+    if seed:
+        # The database now holds the imported configuration. The seed is only read on first use.
+        unlink(release / "import.json")
+    scheme = "https" if mode == "https" else "http"
+    display = "[" + host + "]" if ":" in host else host
+    print(f"\nSingUI 已启动 · sing-box {version}\n{scheme}://{display}:{port}{prefix}/\n管理员 admin")
+    if bootstrap.exists():
+        print("初始密码", bootstrap.read_text().strip().partition("=")[2])
+        bootstrap.unlink()
+    else:
+        print("保留现有密码、访问方式和配置。")
+    if mode == "local":
+        print(f"仅限本机。远程请使用 ssh -L {port}:127.0.0.1:{port} user@server")
+    elif mode == "ip":
+        print("不推荐 IP 明文访问，账号、会话和配置可能被截获。请将防火墙限制到可信来源。")
+    else:
+        print(f"请放行 TCP 80 和 {port}，已配置证书自动续期。")
+    print("卸载：sudo /usr/local/sbin/singui-uninstall")
+
+
+def disable_renewal():
+    if INIT == "systemd" and (SYSTEMD / "singui-renew.timer").exists():
+        run("systemctl", "disable", "--now", "singui-renew.timer")
+        unlink(SYSTEMD / "singui-renew.timer")
+        unlink(SYSTEMD / "singui-renew.service")
+    for path in (HOOK, Path("/etc/periodic/daily/singui-renew"), Path("/etc/cron.d/singui-renew")):
+        unlink(path)
+
+
+def uninstall(args):
+    global ORIGINAL, STANDALONE, KEEP
+    if not (RECORD.exists() and META.exists() and CURRENT.is_dir()):
+        fail("未找到完整安装记录，已取消。")
+    meta = json.loads(META.read_text())
+    folder, manifest = load_backup(meta)
+    ORIGINAL = manifest.get("service", "sing-box")
+    if ORIGINAL not in ("sing-box", "sing-box-standalone", "sing-box-retained"):
+        fail("备份中的服务名称无效。")
+    if ORIGINAL == STANDALONE:
+        STANDALONE = "sing-box-retained"
+        KEEP = Path("/opt") / STANDALONE
+    if not args.restore and not args.keep:
+        print("1. 恢复安装前的 sing-box 版本、配置和服务状态（原来没有则移除面板内核）")
+        print("2. 保留当前版本和生效配置，改用独立服务。卸载后不再执行配额或到期检查。")
+        mode = ask("请选择 1 或 2，其他输入取消：")
+        if mode not in ("1", "2"):
+            fail("已取消卸载")
+        args.restore = mode == "1"
+    if args.restore and meta["legacy"]:
+        fail("旧版安装前未创建备份，不能还原到未知状态。可选择保留当前版本。")
+    if args.restore and manifest["init"] != INIT:
+        fail("服务管理器已改变，请手动核对原服务。")
+    if not args.restore and (KEEP.exists() or KEEP.is_symlink() or service_path(STANDALONE).exists()):
+        fail("独立服务路径已存在，未覆盖。")
+    if status(ORIGINAL)[0]:
+        fail("检测到另一个 sing-box 服务已运行，请先核对，避免覆盖。")
+    panel_active, panel_enabled = status("singui")
+    archive = Path(tempfile.mkdtemp(prefix="removed-", dir=str(BACKUPS)))
+    new_service = False
+    restored = False
+    if panel_active:
+        service("singui", "stop")
+    try:
+        if args.restore:
+            restore_files(folder, manifest)
+            restored = True
+            original_state(manifest)
+        else:
+            # Export after a clean stop, so that the quota snapshot is current.
+            result = as_user(
+                CURRENT / "singui",
+                "-export-config",
+                "-core",
+                CURRENT / "sing-box",
+                "-db",
+                DATA / "singui.db",
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            if result.stderr.strip() not in (b"stopped", b"running"):
+                fail("无法确认当前内核运行状态")
+            if any(str(path).encode() + b"/" in result.stdout for path in (DATA, ETC, BASE)):
+                fail(
+                    "当前配置引用 SingUI 目录中的资源。请先将这些资源移至独立目录并更新路径，防止卸载后丢失。"
+                )
+            running = result.stderr.strip() == b"running"
+            user = pwd.getpwnam("singui")
+            KEEP.mkdir(mode=0o755)
+            new_service = True
+            KEEP.chmod(0o755)
+            shutil.copyfile(str(CURRENT / "sing-box"), str(KEEP / "sing-box"))
+            (KEEP / "sing-box").chmod(0o755)
+            if (CURRENT / "LICENSE.sing-box").exists():
+                shutil.copyfile(str(CURRENT / "LICENSE.sing-box"), str(KEEP / "LICENSE.sing-box"))
+            atomic(KEEP / "config.json", result.stdout, 0o640, user.pw_gid)
+            work = KEEP / "data"
+            work.mkdir()
+            os.chown(str(work), user.pw_uid, user.pw_gid)
+            as_user(KEEP / "sing-box", "check", "-c", KEEP / "config.json", timeout=20)
+            write_service(STANDALONE, [KEEP / "sing-box", "run", "-c", KEEP / "config.json"], work)
+            reload_services()
+            if running:
+                service(STANDALONE, "enable")
+                service(STANDALONE, "start")
+                time.sleep(2)
+                if not status(STANDALONE)[0]:
+                    fail("独立服务启动失败")
+        if panel_enabled:
+            service("singui", "disable")
+        if (ETC / "lineage").is_file():
+            disable_renewal()
+    except BaseException:
+        if new_service:
+            if service_path(STANDALONE).exists():
+                service(STANDALONE, "stop", False)
+                service(STANDALONE, "disable", False)
+                unlink(service_path(STANDALONE))
+            shutil.move(str(KEEP), str(archive / "failed-standalone"))
+            reload_services()
+        if restored:
+            if manifest["active"]:
+                service(ORIGINAL, "stop", False)
+            if manifest["enabled"]:
+                service(ORIGINAL, "disable", False)
+        if panel_enabled:
+            service("singui", "enable", False)
+        if panel_active:
+            service("singui", "start", False)
+        raise
+    unlink(service_path("singui"))
+    reload_services()
+    unlink(UNINSTALL)
+    # Preserve private data for recovery. Never recursively delete an existing installation.
+    for name, path in [("data", DATA), ("etc", ETC), ("program", BASE)]:
+        shutil.move(str(path), str(archive / name))
+    print("SingUI 已卸载，面板数据已归档到", archive)
+    if args.restore:
+        print("已还原安装前的内核、配置和服务状态。")
+    else:
+        print("已保留当前内核和有效配置：", KEEP / "config.json")
+        print("独立服务", STANDALONE, "已启动" if running else "保持停止")
+        print("面板配额、到期检查及订阅入口不再运行。")
+
+
+def main():
+    global INIT
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(prog="singui-" + sys.argv[1])
+    group = parser.add_mutually_exclusive_group()
+    if sys.argv[1] == "install":
+        group.add_argument("--domain")
+        group.add_argument("--ip")
+        group.add_argument("--local", action="store_true")
+        parser.add_argument("--email")
+        parser.add_argument("--core", type=Path)
+        parser.add_argument("--config", action="append", type=Path)
+        parser.add_argument("--accept-http-risk", action="store_true")
+        parser.add_argument("--takeover", action="store_true")
+    else:
+        group.add_argument("--restore", action="store_true")
+        group.add_argument("--keep", action="store_true")
+    args = parser.parse_args(sys.argv[2:])
+    if os.geteuid() != 0:
+        fail("请使用 sudo 或 root 运行。")
+    INIT = init_type()
+    with open("/run/singui-install.lock", "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            fail("另一个安装或卸载正在运行。")
+        if sys.argv[1] == "install":
+            install(args)
+        else:
+            uninstall(args)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit("操作已取消。")
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        RuntimeError,
+        subprocess.SubprocessError,
+        tarfile.TarError,
+    ) as exc:
+        sys.exit("SingUI 操作失败：" + str(exc))
