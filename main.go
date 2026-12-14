@@ -1,0 +1,481 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"database/sql"
+	"embed"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	sb "github.com/sagernet/sing-box/log"
+	"golang.org/x/crypto/bcrypt"
+	"io"
+	"io/fs"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+//go:embed dist
+var assets embed.FS
+
+type Panel struct {
+	sync.Mutex
+	db                             *sql.DB
+	demo                           bool
+	admin                          string
+	hash                           []byte
+	sessions                       map[string]time.Time
+	attempts                       map[string][]time.Time
+	logs                           Journal
+	core                           coreService
+	binary, version, prefix        string
+	retry                          time.Time
+	bot                            botService
+	cfg                            Config
+	counts                         map[string]*counter
+	usage, uploaded                map[string]int64
+	active                         map[string]bool
+	started                        int64
+	last                           time.Time
+	metric                         Metric
+	cpuTotal, idle, sumUp, sumDown float64
+	samples                        int
+}
+
+func (p *Panel) flush() error {
+	data, _ := json.Marshal(p.usage)
+	up, _ := json.Marshal(p.uploaded)
+	_, err := p.db.Exec("INSERT OR REPLACE INTO kv VALUES('usage',?),('uploaded',?)", data, up)
+	return err
+}
+func initPanel(path string, demo bool) (*Panel, error) { return newPanel(path, demo, "", "", "") }
+func newPanel(path string, demo bool, binary, prefix, domain string) (*Panel, error) {
+	if !validPrefix(prefix) {
+		return nil, errors.New("无效的面板子目录")
+	}
+	version := "1.14.9"
+	if demo {
+		binary = ""
+	}
+	if binary != "" {
+		var err error
+		version, err = binaryVersion(binary)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if demo {
+		path = ":memory:"
+	}
+	db, err := sql.Open("sqlite3", path)
+	if err != nil {
+		return nil, err
+	}
+	initialized := false
+	defer func() {
+		if !initialized {
+			db.Close()
+		}
+	}()
+	db.SetMaxOpenConns(1)
+	_, err = db.Exec("PRAGMA journal_mode=WAL;CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY,v BLOB);CREATE TABLE IF NOT EXISTS series(t INTEGER PRIMARY KEY,up REAL,down REAL)")
+	if err != nil {
+		return nil, err
+	}
+	p := &Panel{binary: binary, version: version, prefix: prefix, db: db, demo: demo, admin: "admin", sessions: map[string]time.Time{}, attempts: map[string][]time.Time{}, cfg: initial(), counts: map[string]*counter{}, usage: map[string]int64{}, uploaded: map[string]int64{}}
+	if domain != "" {
+		p.cfg.Host = domain
+	}
+	if demo {
+		p.seed()
+	} else {
+		err = db.QueryRow("SELECT v FROM kv WHERE k='password'").Scan(&p.hash)
+		if err == sql.ErrNoRows {
+			pass := os.Getenv("SINGUI_PASSWORD")
+			if pass == "" {
+				pass = secret(18)
+				fmt.Println("SingUI / admin 初始密码（仅显示一次）", pass)
+			}
+			if len(pass) < 12 {
+				return nil, errors.New("初始密码至少 12 字节")
+			}
+			p.hash, err = bcrypt.GenerateFromPassword([]byte(pass), 12)
+			if err == nil {
+				_, err = db.Exec("INSERT INTO kv VALUES('password',?)", p.hash)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+		for k, dst := range map[string]any{"config": &p.cfg, "usage": &p.usage, "uploaded": &p.uploaded} {
+			var raw []byte
+			err = db.QueryRow("SELECT v FROM kv WHERE k=?", k).Scan(&raw)
+			if err == sql.ErrNoRows {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			if err = json.Unmarshal(raw, dst); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if err = p.cfg.prepare(); err != nil {
+		return nil, err
+	}
+	if err = p.loadBot(); err != nil {
+		return nil, err
+	}
+	if err = p.reload(p.cfg, false); err != nil {
+		p.logs.WriteMessage(sb.LevelError, err.Error())
+		log.Print(err)
+	}
+	if demo && p.started > 0 {
+		p.started -= 1256060
+	}
+	p.logs.WriteMessage(sb.LevelInfo, "SingUI 面板已启动")
+	p.collect()
+	initialized = true
+	return p, nil
+}
+func (p *Panel) auth(r *http.Request) bool {
+	if p.demo {
+		return true
+	}
+	cookie, err := r.Cookie("singui")
+	return err == nil && time.Now().Before(p.sessions[cookie.Value])
+}
+func send(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(v)
+}
+func decode(r *http.Request, dst any) error {
+	d := json.NewDecoder(r.Body)
+	d.DisallowUnknownFields()
+	return d.Decode(dst)
+}
+func (p *Panel) account(w http.ResponseWriter, r *http.Request, action string) {
+	var data struct{ Username, Password, New string }
+	if err := decode(r, &data); err != nil || p.demo {
+		http.Error(w, "演示模式无法更改账户", 400)
+		return
+	}
+	ip, _, _ := net.SplitHostPort(r.RemoteAddr)
+	now := time.Now()
+	recent := p.attempts[ip]
+	for len(recent) > 0 && now.Sub(recent[0]) > time.Minute {
+		recent = recent[1:]
+	}
+	if len(recent) >= 6 {
+		http.Error(w, "尝试过于频繁，请稍后重试", 429)
+		return
+	}
+	p.attempts[ip] = append(recent, now)
+	hash := p.hash
+	p.Unlock()
+	err := bcrypt.CompareHashAndPassword(hash, []byte(data.Password))
+	p.Lock()
+	if err != nil || string(hash) != string(p.hash) || data.Username != p.admin {
+		http.Error(w, "账号或密码不正确", 400)
+		return
+	}
+	delete(p.attempts, ip)
+	if action == "password" {
+		if len(data.New) < 12 || len(data.New) > 72 {
+			http.Error(w, "新密码需为 12 至 72 字节", 400)
+			return
+		}
+		h, e := bcrypt.GenerateFromPassword([]byte(data.New), 12)
+		if e == nil {
+			_, e = p.db.Exec("UPDATE kv SET v=? WHERE k='password'", h)
+		}
+		if e != nil {
+			http.Error(w, e.Error(), 500)
+			return
+		}
+		p.hash = h
+		p.sessions = map[string]time.Time{}
+	}
+	sid := secret(32)
+	for s, t := range p.sessions {
+		if now.After(t) {
+			delete(p.sessions, s)
+		}
+	}
+	p.sessions[sid] = now.Add(12 * time.Hour)
+	http.SetCookie(w, &http.Cookie{Name: "singui", Value: sid, Path: p.prefix + "/", HttpOnly: true, Secure: r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https", SameSite: http.SameSiteStrictMode})
+	p.logs.WriteMessage(sb.LevelInfo, "管理员已登录")
+	send(w, true)
+}
+func (p *Panel) api(w http.ResponseWriter, r *http.Request) {
+	if r.Method == "POST" {
+		body, e := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<20))
+		if e != nil {
+			http.Error(w, "请求体过大或不完整", 400)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+	}
+	p.Lock()
+	defer p.Unlock()
+	action := r.PathValue("action")
+	if r.Method == "POST" && r.Header.Get("X-SingUI") != "1" {
+		http.Error(w, "非法请求", 403)
+		return
+	}
+	if action == "login" && r.Method == "POST" {
+		p.account(w, r, action)
+		return
+	}
+	if !p.auth(r) {
+		http.Error(w, "请先登录", 401)
+		return
+	}
+	if r.Method == "GET" {
+		hours, _ := strconv.ParseInt(r.URL.Query().Get("hours"), 10, 64)
+		if hours != 1 && hours != 168 {
+			hours = 24
+		}
+		switch action {
+		case "state", "metrics":
+			s := p.status(hours)
+			if action == "state" {
+				s["Config"] = p.cfg
+			}
+			send(w, s)
+		case "logs":
+			send(w, p.logs.read())
+		case "config":
+			data, e := p.cfg.render(p.usage)
+			if e != nil {
+				http.Error(w, e.Error(), 400)
+				return
+			}
+			send(w, json.RawMessage(data))
+		default:
+			http.NotFound(w, r)
+		}
+		return
+	}
+	if r.Method != "POST" {
+		http.Error(w, "方法无效", 405)
+		return
+	}
+	var err error
+	switch action {
+	case "telegram":
+		var config botSettings
+		if decode(r, &config) != nil {
+			err = errors.New("机器人配置格式无效")
+		} else {
+			err = p.saveBot(config)
+		}
+	case "tgtest":
+		if p.bot.out == nil {
+			err = errors.New("请先启用机器人")
+		} else {
+			p.notify("测试通知\n" + p.summary())
+		}
+	case "logout":
+		if c, e := r.Cookie("singui"); e == nil {
+			delete(p.sessions, c.Value)
+		}
+	case "password":
+		p.account(w, r, action)
+		return
+	case "apply":
+		var c Config
+		if err = decode(r, &c); err == nil {
+			if c.Version != p.cfg.Version {
+				http.Error(w, "配置已在其他窗口更改，请刷新后重试", 409)
+				return
+			}
+			if err = c.prepare(); err == nil {
+				c.Version++
+				wasRunning := p.started != 0
+				err = p.apply(c)
+				if err == nil {
+					if wasRunning != c.Running {
+						p.notify("面板已将内核设为" + onOff(c.Running))
+					} else {
+						p.notify(fmt.Sprintf("面板配置已更新 · 版本 %d", c.Version))
+					}
+					p.logs.WriteMessage(sb.LevelInfo, fmt.Sprintf("已应用第 %d 版配置", c.Version))
+				}
+			}
+		}
+	case "restart":
+		c := p.cfg
+		c.Running = true
+		c.Version++
+		err = p.reload(c, true)
+		if err == nil {
+			p.notify("面板已重启内核")
+		}
+	case "clear":
+		p.logs.Lock()
+		p.logs.lines = nil
+		p.logs.Unlock()
+	case "reset":
+		var input struct{ ID string }
+		if err = decode(r, &input); err == nil {
+			m := p.counts[input.ID]
+			if m == nil {
+				http.Error(w, "未知用户或入站", 400)
+				return
+			}
+			up := m.up.Swap(0)
+			oldUp := p.uploaded[input.ID] + up
+			p.uploaded[input.ID] = 0
+			old := p.usage[input.ID] + up + m.down.Swap(0)
+			p.usage[input.ID] = 0
+			err = p.flush()
+			if err != nil {
+				p.uploaded[input.ID] = oldUp
+				p.usage[input.ID] = old
+			} else {
+				p.logs.WriteMessage(sb.LevelInfo, "已重置流量统计")
+			}
+		}
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		p.logs.WriteMessage(sb.LevelError, err.Error())
+		if action == "apply" || action == "restart" {
+			p.notify("内核配置操作失败，请查看日志。")
+		}
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	send(w, true)
+}
+func (p *Panel) handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/{action}", p.api)
+	mux.HandleFunc("GET /ready", func(w http.ResponseWriter, r *http.Request) {
+		p.Lock()
+		defer p.Unlock()
+		if p.started == 0 && p.cfg.Running {
+			http.Error(w, "not ready", 503)
+			return
+		}
+		fmt.Fprintln(w, "ready")
+	})
+	mux.HandleFunc("GET /sub/{token}", p.sub)
+	dir, _ := fs.Sub(assets, "dist")
+	mux.Handle("/", http.FileServerFS(dir))
+	var routed http.Handler = mux
+	if p.prefix != "" {
+		root := http.NewServeMux()
+		root.Handle(p.prefix+"/", http.StripPrefix(p.prefix, mux))
+		routed = root
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
+		if strings.HasPrefix(r.URL.Path, p.prefix+"/api/") || strings.HasPrefix(r.URL.Path, p.prefix+"/sub/") {
+			// Do not block accounting or configuration changes on a slow reader.
+			buf := &response{header: w.Header(), code: 200}
+			routed.ServeHTTP(buf, r)
+			w.WriteHeader(buf.code)
+			buf.WriteTo(w)
+			return
+		}
+		routed.ServeHTTP(w, r)
+	})
+}
+func main() {
+	addr := flag.String("listen", "127.0.0.1:3000", "HTTP listen address")
+	path := flag.String("db", "singui.db", "SQLite database path")
+	demo := flag.Bool("demo", false, "isolated simulation; no authentication, listeners or persistent data")
+	binary := flag.String("core", "", "official sing-box executable")
+	prefix := flag.String("base-path", "", "panel path, e.g. /private")
+	cert := flag.String("tls-cert", "", "panel full chain")
+	key := flag.String("tls-key", "", "panel private key")
+	domain := flag.String("domain", "", "initial node host")
+	flag.Parse()
+	syscall.Umask(0077)
+	server := http.Server{Addr: *addr, ReadTimeout: 15 * time.Second, WriteTimeout: 45 * time.Second, IdleTimeout: time.Minute}
+	if *cert != "" || *key != "" {
+		get, err := certificateLoader(*cert, *key)
+		if err != nil {
+			log.Fatal(err)
+		}
+		server.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: get}
+	}
+	listener, err := net.Listen("tcp", *addr)
+	if err != nil {
+		log.Fatal(err)
+	}
+	p, err := newPanel(*path, *demo, *binary, *prefix, *domain)
+	if err != nil {
+		log.Fatal(err)
+	}
+	p.Lock()
+	p.startBot()
+	p.Unlock()
+	server.Handler = p.handler()
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	go func() {
+		log.Printf("SingUI %s demo=%t", listener.Addr(), *demo)
+		var e error
+		if server.TLSConfig != nil {
+			e = server.ServeTLS(listener, "", "")
+		} else {
+			e = server.Serve(listener)
+		}
+		if e != nil && e != http.ErrServerClosed {
+			log.Print(e)
+			cancel()
+		}
+	}()
+	ticker := time.NewTicker(2 * time.Second)
+	for {
+		select {
+		case <-ticker.C:
+			p.tick()
+		case <-ctx.Done():
+			shutdown, done := context.WithTimeout(context.Background(), 5*time.Second)
+			server.Shutdown(shutdown)
+			done()
+			p.Lock()
+			if p.bot.cancel != nil {
+				p.bot.cancel()
+			}
+			p.stop()
+			p.collect()
+			if err := p.flush(); err != nil {
+				log.Print(err)
+			}
+			p.db.Close()
+			p.Unlock()
+			return
+		}
+	}
+}
+
+type response struct {
+	bytes.Buffer
+	header http.Header
+	code   int
+}
+
+func (w *response) Header() http.Header  { return w.header }
+func (w *response) WriteHeader(code int) { w.code = code }

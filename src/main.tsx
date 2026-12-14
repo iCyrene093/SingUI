@@ -1,0 +1,576 @@
+import {
+  StrictMode,
+  useState,
+  useEffect,
+  useRef,
+  useCallback,
+  type FormEvent,
+} from "react";
+import { createRoot } from "react-dom/client";
+import { version as panelVersion } from "../package.json";
+import {
+  LayoutDashboard,
+  ArrowDownToLine,
+  UsersRound,
+  Rss,
+  ArrowUpFromLine,
+  Waypoints,
+  Globe,
+  Box,
+  ScrollText,
+  Settings,
+  Search,
+  Sun,
+  Moon,
+  PanelLeft,
+  Bell,
+  ChevronDown,
+  ChevronRight,
+  Plus,
+  RefreshCw,
+  Server,
+  LogOut,
+  Menu,
+  Trash2,
+  X,
+  CheckCircle2,
+  AlertCircle,
+  Monitor,
+  ArrowUpRight,
+} from "lucide-react";
+import {
+  api,
+  duration,
+  newIn,
+  newUser,
+  type State,
+  type Config,
+  type Dialog,
+  type UI,
+} from "./model";
+import { Cards, Trend, Distribution } from "./charts";
+import { Inbounds, Users, NetworkPage, Logs, System } from "./management";
+import { Dialogs } from "./dialogs";
+import "./style.css";
+import { pages } from "./model";
+const icons = [
+  LayoutDashboard,
+  ArrowDownToLine,
+  UsersRound,
+  Rss,
+  ArrowUpFromLine,
+  Waypoints,
+  Globe,
+  Box,
+  ScrollText,
+  Settings,
+];
+const slugs = [
+  "overview",
+  "inbounds",
+  "users",
+  "subscriptions",
+  "outbounds",
+  "routing",
+  "dns",
+  "core",
+  "logs",
+  "settings",
+];
+const getPage = () => Math.max(0, slugs.indexOf(location.hash.slice(1)));
+function Brand() {
+  return (
+    <div className="brand">
+      <img src="./logo.svg" alt="" />
+      SingUI
+    </div>
+  );
+}
+function Login({ refresh }: { refresh: () => void }) {
+  const [error, set] = useState(""),
+    [waiting, wait] = useState(false);
+  async function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    wait(true);
+    try {
+      await api("login", Object.fromEntries(new FormData(e.currentTarget)));
+      refresh();
+    } catch (err) {
+      set((err as Error).message);
+    } finally {
+      wait(false);
+    }
+  }
+  return (
+    <div className="login">
+      <form className="card stack" onSubmit={submit}>
+        <Brand />
+        <h2>登录管理面板</h2>
+        <label>
+          用户名
+          <input
+            name="Username"
+            autoComplete="username"
+            required
+            defaultValue="admin"
+          />
+        </label>
+        <label>
+          密码
+          <input
+            name="Password"
+            type="password"
+            autoComplete="current-password"
+            required
+            autoFocus
+          />
+        </label>
+        {error && <span className="danger">{error}</span>}
+        <button disabled={waiting} className="btn primary">
+          登录
+        </button>
+      </form>
+    </div>
+  );
+}
+function App() {
+  const [s, set] = useState<State | null>(null),
+    [login, auth] = useState(false),
+    [page, navigate] = useState(getPage),
+    [hours, setHours] = useState(24),
+    [dark, theme] = useState(localStorage.singtheme === "dark"),
+    [collapsed, fold] = useState(false),
+    [mobile, drawer] = useState(false),
+    [popup, pop] = useState(""),
+    [dialog, open] = useState<Dialog | null>(null),
+    [msg, notify] = useState(""),
+    [busy, lock] = useState(false),
+    [refreshing, spin] = useState(false),
+    [offline, fail] = useState(false);
+  const tid = useRef<number>(0),
+    current = useRef(0),
+    version = useRef(0),
+    working = useRef(false);
+  const toast = (str: string) => {
+    notify(str);
+    clearTimeout(tid.current);
+    tid.current = window.setTimeout(() => notify(""), 3400);
+  };
+  const load = useCallback(
+    async (full = true) => {
+      const seq = ++current.current;
+      try {
+        let data = await api<State>(
+          (full ? "state" : "metrics") + "?hours=" + hours,
+        );
+        if (!full && version.current !== data.Version)
+          data = await api<State>("state?hours=" + hours);
+        if (seq !== current.current) return;
+        version.current = data.Version;
+        set((prev) => ({ ...prev, ...data }));
+        fail(false);
+        auth(false);
+      } catch (e) {
+        if (!(e as Error).message.includes("请先登录")) fail(true);
+      }
+    },
+    [hours],
+  );
+  useEffect(() => {
+    const unauthorized = () => {
+      set(null);
+      auth(true);
+      open(null);
+    };
+    const change = () => {
+      navigate(getPage());
+      window.scrollTo(0, 0);
+      drawer(false);
+      open(null);
+      pop("");
+    };
+    const keys = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        open({ kind: "search" });
+      }
+      if (e.key === "Escape") {
+        pop("");
+        drawer(false);
+      }
+    };
+    const close = () => pop("");
+    window.addEventListener("unauthorized", unauthorized);
+    window.addEventListener("hashchange", change);
+    window.addEventListener("keydown", keys);
+    window.addEventListener("click", close);
+    return () => {
+      window.removeEventListener("unauthorized", unauthorized);
+      window.removeEventListener("hashchange", change);
+      window.removeEventListener("keydown", keys);
+      window.removeEventListener("click", close);
+    };
+  }, []);
+  useEffect(() => {
+    if (login) return;
+    load();
+    const t = setInterval(() => {
+      if (!document.hidden && !working.current) load(false);
+    }, 5000);
+    return () => clearInterval(t);
+  }, [load, login]);
+  useEffect(() => {
+    document.documentElement.dataset.theme = dark ? "dark" : "light";
+    localStorage.singtheme = dark ? "dark" : "light";
+  }, [dark]);
+  useEffect(() => {
+    document.title = pages[page] + " · SingUI";
+  }, [page]);
+  function go(name: string) {
+    location.hash = slugs[pages.indexOf(name)];
+    drawer(false);
+    open(null);
+    pop("");
+  }
+  async function action(url: string, body: unknown = {}, text = "操作成功") {
+    if (working.current) return;
+    working.current = true;
+    lock(true);
+    try {
+      await api(url, body);
+      await load();
+      open(null);
+      toast(text);
+    } catch (e) {
+      toast("错误 · " + (e as Error).message);
+    } finally {
+      working.current = false;
+      lock(false);
+    }
+  }
+  const apply = (c: Config, text = "配置已保存") => action("apply", c, text);
+  if (login)
+    return (
+      <Login
+        refresh={() => {
+          auth(false);
+          load();
+        }}
+      />
+    );
+  if (!s)
+    return (
+      <div className="login">
+        <div className="stack">
+          <Brand />
+          {offline ? (
+            <button className="btn" onClick={() => load()}>
+              连接失败，重新连接
+            </button>
+          ) : (
+            <RefreshCw className="spin" />
+          )}
+        </div>
+      </div>
+    );
+  const ui: UI = { s, go, open, apply, action, toast, busy },
+    c = s.Config;
+  const trigger = (key: string) => (e: React.MouseEvent) => {
+    e.stopPropagation();
+    pop(popup === key ? "" : key);
+  };
+  function create() {
+    if (page === 8)
+      return open({
+        kind: "confirm",
+        title: "清空日志？",
+        message: "将删除内存中的所有日志。",
+        run: () => action("clear"),
+      });
+    if (page <= 1) {
+      const i = newIn();
+      while (c.Inbounds.some((v) => v.Port === i.Port))
+        i.Port = i.Port === 443 ? 8443 : i.Port + 1;
+      return open({ kind: "in", item: i });
+    }
+    if (page <= 3) return open({ kind: "user", item: newUser() });
+    if (page === 5)
+      return open({
+        kind: "rule",
+        item: {
+          Field: "domain_suffix",
+          Value: "",
+          Enabled: true,
+          Target: "direct",
+        },
+      });
+    open({
+      kind: page === 4 ? "out" : "dns",
+      item:
+        page === 4
+          ? { tag: "", type: "socks", server: "", server_port: 1080 }
+          : { tag: "", type: "udp", server: "", server_port: 53 },
+    });
+  }
+  return (
+    <div
+      className={
+        "app " +
+        (collapsed ? "collapsed " : "") +
+        (mobile ? "mobileOpen" : "") +
+        (busy ? " pending" : "")
+      }
+    >
+      {mobile && <div className="shade" onClick={() => drawer(false)} />}
+      <aside>
+        <a href="#overview" onClick={() => go(pages[0])}>
+          <Brand />
+        </a>
+        <nav>
+          {["工作空间", "网络配置", "系统管理"].map((name, j) => (
+            <div key={j} className="group">
+              <small>{name}</small>
+              {pages.map((p, i) => {
+                const Icon = icons[i];
+                return (
+                  (i < 4 ? 0 : i < 7 ? 1 : 2) === j && (
+                    <a
+                      href={"#" + slugs[i]}
+                      key={p}
+                      title={p}
+                      className={page === i ? "active" : ""}
+                      onClick={() => drawer(false)}
+                    >
+                      <Icon size={19} />
+                      <span>{p}</span>
+                    </a>
+                  )
+                );
+              })}
+            </div>
+          ))}
+        </nav>
+        <div className="sidefoot">
+          <button
+            className="core"
+            title="核心管理"
+            onClick={() => go("核心管理")}
+          >
+            <div className="row">
+              <Box size={19} />
+              <b>sing-box</b>
+              <ChevronRight size={15} />
+            </div>
+            <div className="row">
+              <i className={"dot " + (s.Started ? "" : "off")} />v
+              {s.CoreVersion}
+            </div>
+            <svg viewBox="0 0 200 55" preserveAspectRatio="none">
+              {Array.from({ length: 17 }, (_, i) => (
+                <path
+                  key={i}
+                  d={
+                    "M-2 " +
+                    (22 + i * 2.3) +
+                    " Q50 " +
+                    (53 - i * 1.2) +
+                    " 99 " +
+                    (31 + i * 0.45) +
+                    " T205 " +
+                    (4 + i * 3.4)
+                  }
+                  fill="none"
+                  stroke="#589aff"
+                  opacity=".33"
+                  strokeWidth=".75"
+                />
+              ))}
+            </svg>
+          </button>
+          <small>
+            SingUI v{panelVersion.replace("-alpha", "alpha")}{" "}
+            {s.Demo && <span>演示模式</span>}
+          </small>
+        </div>
+      </aside>
+      <main>
+        <header>
+          <button
+            className="icon desktop"
+            title="切换侧栏"
+            onClick={() => fold(!collapsed)}
+          >
+            <PanelLeft />
+          </button>
+          <button
+            className="icon mobile"
+            title="菜单"
+            onClick={() => drawer(true)}
+          >
+            <Menu />
+          </button>
+          <div className="divider" />
+          <div className="relative">
+            <button className="row server" onClick={trigger("server")}>
+              <Server size={17} />
+              {c.Name}
+              <ChevronDown size={14} />
+            </button>
+            {popup === "server" && (
+              <div className="dropdown left">
+                <b>{c.Host}</b>
+                <button onClick={() => go("核心管理")}>
+                  <Monitor />
+                  查看内核
+                </button>
+                <button onClick={() => go("面板设置")}>
+                  <Settings />
+                  服务器设置
+                </button>
+              </div>
+            )}
+          </div>
+          <div className="spacer" />
+          <button className="quick" onClick={() => open({ kind: "search" })}>
+            <Search size={16} />
+            <span>快速搜索</span>
+            <kbd>⌘ K</kbd>
+          </button>
+          <button
+            className="icon"
+            title="切换主题"
+            onClick={() => theme(!dark)}
+          >
+            {dark ? <Sun /> : <Moon />}
+          </button>
+          <button
+            title="通知"
+            className="icon relative"
+            onClick={() => open({ kind: "notifications" })}
+          >
+            <Bell />
+            {(offline || !s.Started || !sessionStorage.read) && (
+              <i className="notice" />
+            )}
+          </button>
+          <div className="divider" />
+          <div className="relative">
+            <button className="row profile" onClick={trigger("admin")}>
+              <span className="avatar">A</span>
+              <b>{s.Admin}</b>
+              <ChevronDown size={14} />
+            </button>
+            {popup === "admin" && (
+              <div className="dropdown">
+                <button onClick={() => go("面板设置")}>
+                  <Settings />
+                  面板设置
+                </button>
+                <a
+                  href="https://sing-box.sagernet.org/zh/"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  <ArrowUpRight />
+                  sing-box 文档
+                </a>
+                {!s.Demo && (
+                  <button onClick={() => action("logout")}>
+                    <LogOut />
+                    退出登录
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        </header>
+        <div className="content">
+          {offline && <div className="warning">与面板连接中断，正在重试…</div>}
+          <div className="title row">
+            <h1>{pages[page]}</h1>
+            {page === 0 && (
+              <>
+                <span className={"status " + (s.Started ? "" : "stopped")}>
+                  <i className={"dot " + (s.Started ? "" : "off")} />
+                  {s.Started ? "运行正常" : "已停止"}
+                </span>
+                {s.Started > 0 && (
+                  <span className="uptime">已运行 {duration(s.Started)}</span>
+                )}
+              </>
+            )}
+            <div className="spacer" />
+            <button
+              title="刷新"
+              aria-label="刷新"
+              className="btn refresh"
+              onClick={async () => {
+                spin(true);
+                await load();
+                setTimeout(() => spin(false), 550);
+              }}
+            >
+              <RefreshCw className={refreshing ? "spin" : ""} />
+            </button>
+            {(page < 7 || page === 8) && (
+              <button
+                className={"btn " + (page === 8 ? "" : "primary")}
+                onClick={create}
+              >
+                {page === 8 ? <Trash2 /> : <Plus />}
+                {
+                  [
+                    "新建入站",
+                    "新建入站",
+                    "添加用户",
+                    "添加用户",
+                    "新建出站",
+                    "新建规则",
+                    "添加 DNS",
+                    "",
+                    "清空日志",
+                  ][page]
+                }
+              </button>
+            )}
+          </div>
+          {page === 0 && (
+            <>
+              <Cards s={s} />
+              <div className="charts">
+                <Trend s={s} hours={hours} setHours={setHours} />
+                <Distribution s={s} />
+              </div>
+            </>
+          )}
+          {page <= 1 ? (
+            <Inbounds ui={ui} key={page} home={page === 0} />
+          ) : page <= 3 ? (
+            <Users ui={ui} sub={page === 3} key={page} />
+          ) : page <= 6 ? (
+            <NetworkPage ui={ui} page={pages[page]} />
+          ) : page === 8 ? (
+            <Logs ui={ui} />
+          ) : (
+            <System ui={ui} key={page + "-" + c.Version} core={page === 7} />
+          )}
+        </div>
+      </main>
+      {dialog && (
+        <Dialogs ui={ui} d={dialog} key={dialog.kind + dialog.item?.ID} />
+      )}
+      {msg && (
+        <div role="status" className="toast" onClick={() => notify("")}>
+          {msg.startsWith("错误") ? <AlertCircle /> : <CheckCircle2 />}
+          {msg}
+          <X size={15} />
+        </div>
+      )}
+    </div>
+  );
+}
+createRoot(document.getElementById("root")!).render(
+  <StrictMode>
+    <App />
+  </StrictMode>,
+);

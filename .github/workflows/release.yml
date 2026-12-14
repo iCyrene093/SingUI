@@ -1,0 +1,37 @@
+name: Package SingUI
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  linux-amd64:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Build release packages
+        run: make release
+      - name: Upload to the matching draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$(node -p 'require("./package.json").version.replace("-alpha", "alpha")')"
+          grep -Fxq "version=$tag" install.sh
+          [[ "$GITHUB_REF_TYPE" != tag || "$GITHUB_REF_NAME" == "$tag" ]]
+          [[ "$(gh release view "$tag" --json isDraft --jq .isDraft)" == true ]]
+          (cd release && sha256sum --check SHA256SUMS)
+          gh release upload "$tag" release/SingUI-linux-amd64.{run,tar.gz} \
+            release/SingUI-source.zip release/SingUI-preview.html release/SHA256SUMS

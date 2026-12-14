@@ -1,0 +1,233 @@
+export type Inbound = {
+  ID: string;
+  Name: string;
+  Type: string;
+  Listen: string;
+  Host: string;
+  Port: number;
+  Transport: string;
+  Path: string;
+  Security: string;
+  SNI: string;
+  Cert: string;
+  Key: string;
+  Private: string;
+  ShortID: string;
+  Method: string;
+  Enabled: boolean;
+  Vision: boolean;
+};
+export type User = {
+  ID: string;
+  Name: string;
+  UUID: string;
+  Password: string;
+  Token: string;
+  Expiry: string;
+  Inbounds: string[];
+  Enabled: boolean;
+  Quota: number;
+};
+export type Rule = {
+  Field: string;
+  Value: string;
+  Target: string;
+  Enabled: boolean;
+};
+export type Outbound = {
+  type: string;
+  tag: string;
+  server?: string;
+  server_port?: number;
+  [key: string]: unknown;
+};
+export type DNS = {
+  servers: Outbound[];
+  final: string;
+  [key: string]: unknown;
+};
+export type Config = {
+  Version: number;
+  Name: string;
+  Host: string;
+  BaseURL: string;
+  Level: string;
+  Running: boolean;
+  Inbounds: Inbound[];
+  Users: User[];
+  Rules: Rule[];
+  Outbounds: Outbound[];
+  DNS: DNS;
+  Final: string;
+};
+export type Point = { Time: number; Up: number; Down: number };
+export type State = {
+  Version: number;
+  Admin: string;
+  Config: Config;
+  Demo: boolean;
+  Telegram: {
+    Enabled: boolean;
+    Manage: boolean;
+    ChatID: string;
+    HasToken: boolean;
+    Every: number;
+    Version: number;
+    Connected: boolean;
+  };
+  CoreVersion: string;
+  External: boolean;
+  Started: number;
+  Series: Point[];
+  Metric: Point & { CPU: number; Memory: number; Total: number };
+  Usage: Record<string, { Used: number; Live: number; Up: number }>;
+};
+export type Entry = { Time: number; Level: string; Message: string };
+export const names: Record<string, string> = {
+  vless: "VLESS",
+  hysteria2: "Hysteria2",
+  trojan: "Trojan",
+  shadowsocks: "Shadowsocks",
+  vmess: "VMess",
+  tuic: "TUIC",
+  anytls: "AnyTLS",
+  mixed: "Mixed",
+  socks: "SOCKS",
+  http: "HTTP",
+};
+export const id = () =>
+  Array.from(crypto.getRandomValues(new Uint8Array(16)), (v) =>
+    v.toString(16).padStart(2, "0"),
+  ).join("");
+export const newIn = (): Inbound => ({
+  ID: id(),
+  Name: "",
+  Type: "vless",
+  Listen: "::",
+  Host: "",
+  Port: 443,
+  Transport: "tcp",
+  Security: "reality",
+  Path: "",
+  SNI: "",
+  Cert: "",
+  Key: "",
+  Private: "",
+  ShortID: "",
+  Method: "aes-256-gcm",
+  Enabled: true,
+  Vision: true,
+});
+export const newUser = (inbound = ""): User => ({
+  ID: id(),
+  Name: "",
+  UUID: "",
+  Password: "",
+  Token: "",
+  Expiry: "",
+  Inbounds: inbound ? [inbound] : [],
+  Enabled: true,
+  Quota: 0,
+});
+export async function api<T = unknown>(
+  url: string,
+  body?: unknown,
+): Promise<T> {
+  const r = await fetch(
+    "./api/" + url,
+    body === undefined
+      ? {}
+      : {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-SingUI": "1" },
+          body: JSON.stringify(body),
+        },
+  );
+  if (!r.ok) {
+    if (r.status === 401) window.dispatchEvent(new Event("unauthorized"));
+    throw Error(await r.text());
+  }
+  return r.json();
+}
+export function bytes(b: number, precision = 2) {
+  let n = 0;
+  while (b >= 1024 && n < 5) {
+    b /= 1024;
+    n++;
+  }
+  return (
+    (n ? b.toFixed(precision) : Math.round(b)) +
+    " " +
+    ["B", "KB", "MB", "GB", "TB", "PB"][n]
+  );
+}
+export function duration(t: number) {
+  let d = Math.max(0, Math.floor(Date.now() / 1000 - t));
+  return [
+    d > 86399 ? Math.floor(d / 86400) + " 天" : "",
+    d > 3599 ? Math.floor((d % 86400) / 3600) + " 小时" : "",
+    Math.floor((d % 3600) / 60) + " 分钟",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+export function available(u: User, s: State) {
+  if (!u.Enabled) return "已停用";
+  if (u.Expiry && u.Expiry < new Date().toISOString().slice(0, 10))
+    return "已过期";
+  const { Used, Live } = s.Usage[u.ID] || {};
+  if (u.Quota && Used >= u.Quota * 2 ** 30) return "已超额";
+  return Live ? "在线" : "离线";
+}
+export function download(name: string, value: unknown) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(
+    new Blob([
+      typeof value === "string" ? value : JSON.stringify(value, null, 2),
+    ]),
+  );
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+export type Dialog = {
+  kind: string;
+  item?: any;
+  index?: number;
+  title?: string;
+  message?: string;
+  run?: () => Promise<void>;
+};
+export type UI = {
+  s: State;
+  open: (d: Dialog | null) => void;
+  apply: (c: Config, msg?: string) => Promise<void>;
+  action: (url: string, body?: unknown, msg?: string) => Promise<void>;
+  toast: (text: string) => void;
+  go: (page: string) => void;
+  busy: boolean;
+};
+export const label: Record<string, string> = {
+  domain_suffix: "域名后缀",
+  domain: "完整域名",
+  domain_keyword: "域名关键字",
+  ip_cidr: "目标 IP 段",
+  source_ip_cidr: "来源 IP 段",
+  network: "网络类型",
+  ip_is_private: "私有地址",
+  inbound: "入站 ID",
+};
+export const matches = (q: string, ...items: unknown[]) =>
+  items.join(" ").toLowerCase().includes(q.trim().toLowerCase());
+export const pages = [
+  "系统概览",
+  "入站管理",
+  "用户管理",
+  "订阅管理",
+  "出站管理",
+  "路由规则",
+  "DNS 设置",
+  "核心管理",
+  "系统日志",
+  "面板设置",
+];

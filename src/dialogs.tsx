@@ -1,0 +1,1090 @@
+import {
+  useState,
+  useEffect,
+  useRef,
+  type FormEvent,
+  type ReactNode,
+} from "react";
+import { QRCodeSVG } from "qrcode.react";
+import {
+  ArrowRight,
+  ChevronRight,
+  Copy,
+  Download,
+  UserPlus,
+  X,
+  Search,
+  UsersRound,
+  RefreshCw,
+} from "lucide-react";
+import { pages } from "./model";
+import { Toggle, Empty, SearchBox } from "./management";
+import {
+  names,
+  matches,
+  label,
+  available,
+  download,
+  newUser,
+  api,
+  type UI,
+  type Dialog,
+  type Inbound,
+  type User,
+  type Rule,
+  type Config,
+  type Outbound,
+  type Entry,
+} from "./model";
+function update<T>(list: T[], item: T, index?: number) {
+  return index === undefined
+    ? [...list, item]
+    : list.map((v, j) => (index === j ? item : v));
+}
+function InForm({
+  i,
+  change,
+  first,
+  setFirst,
+  editing,
+}: {
+  i: Inbound;
+  change: (v: Inbound) => void;
+  first: string;
+  setFirst: (s: string) => void;
+  editing: boolean;
+}) {
+  const field = (
+    k: keyof Inbound,
+    name: string,
+    placeholder = "",
+    required = false,
+  ) => (
+    <label>
+      {name}
+      <input
+        required={required}
+        value={String(i[k])}
+        onChange={(e) => change({ ...i, [k]: e.target.value })}
+        placeholder={placeholder}
+      />
+    </label>
+  );
+  const tlsRequired = ["hysteria2", "tuic", "anytls"].includes(i.Type);
+  const stream = ["vless", "vmess", "trojan"].includes(i.Type);
+  function protocol(t: string) {
+    change({
+      ...i,
+      Type: t,
+      Security:
+        t === "vless"
+          ? "reality"
+          : ["anytls", "hysteria2", "tuic", "trojan"].includes(t)
+            ? "tls"
+            : "none",
+      Transport: "tcp",
+      Vision: t === "vless",
+      Path: "",
+    });
+  }
+  return (
+    <div className="fields">
+      {field("Name", "入站名称", "例如 VLESS-01", true)}
+      <label>
+        协议
+        <select value={i.Type} onChange={(e) => protocol(e.target.value)}>
+          {Object.entries(names).map(([k, v]) => (
+            <option key={k} value={k}>
+              {v}
+            </option>
+          ))}
+        </select>
+      </label>
+      {field("Listen", "监听地址", "::", true)}
+      <label>
+        监听端口
+        <input
+          required
+          type="number"
+          min="1"
+          max="65535"
+          value={i.Port || ""}
+          onChange={(e) => change({ ...i, Port: +e.target.value })}
+        />
+      </label>
+      {stream && (
+        <label>
+          传输方式
+          <select
+            value={i.Transport}
+            onChange={(e) =>
+              change({
+                ...i,
+                Transport: e.target.value,
+                Vision: false,
+                Path: e.target.value === "grpc" ? "singui" : "/",
+              })
+            }
+          >
+            {["tcp", "ws", "grpc", "httpupgrade", "http"].map((k, j) => (
+              <option key={k} value={k}>
+                {["TCP", "WebSocket", "gRPC", "HTTPUpgrade", "HTTP"][j]}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {(stream || tlsRequired) && (
+        <label>
+          安全设置
+          <select
+            value={i.Security}
+            onChange={(e) =>
+              change({ ...i, Security: e.target.value, Vision: false })
+            }
+          >
+            {i.Type === "vless" && <option value="reality">REALITY</option>}
+            <option value="tls">TLS</option>
+            {!tlsRequired && <option value="none">无</option>}
+          </select>
+        </label>
+      )}
+      {i.Type === "shadowsocks" && (
+        <label>
+          加密方式
+          <select
+            value={i.Method}
+            onChange={(e) => change({ ...i, Method: e.target.value })}
+          >
+            {["aes-256-gcm", "aes-128-gcm", "chacha20-ietf-poly1305"].map(
+              (m) => (
+                <option key={m}>{m}</option>
+              ),
+            )}
+          </select>
+        </label>
+      )}
+      {i.Transport !== "tcp" &&
+        field(
+          "Path",
+          i.Transport === "grpc" ? "服务名" : "请求路径",
+          "/",
+          true,
+        )}
+      {i.Security !== "none" &&
+        field(
+          "SNI",
+          i.Security === "reality" ? "握手域名 / SNI" : "证书域名",
+          "example.org",
+          true,
+        )}
+      {i.Type === "vless" && i.Transport === "tcp" && i.Security !== "none" && (
+        <label>
+          流控
+          <select
+            value={i.Vision ? "vision" : "none"}
+            onChange={(e) =>
+              change({ ...i, Vision: e.target.value === "vision" })
+            }
+          >
+            <option value="vision">xtls-rprx-vision</option>
+            <option value="none">无</option>
+          </select>
+        </label>
+      )}
+      {i.Security === "tls" && (
+        <div className="fields full">
+          {field("Cert", "证书路径", "/etc/singui/tls.crt", true)}
+          {field("Key", "私钥路径", "/etc/singui/tls.key", true)}
+        </div>
+      )}
+      {i.Security === "reality" && (
+        <details className="full">
+          <summary>
+            REALITY 密钥 · {i.Private ? "已配置" : "保存时自动生成"}
+          </summary>
+          <div className="fields">
+            {field("Private", "私钥", "留空自动生成")}
+            {field("ShortID", "Short ID", "留空自动生成")}
+          </div>
+        </details>
+      )}
+      {field("Host", "订阅节点地址", "继承服务器域名或 IP")}
+      {!editing && (
+        <label>
+          首个用户名
+          <input
+            value={first}
+            placeholder="可稍后添加"
+            onChange={(e) => setFirst(e.target.value)}
+          />
+        </label>
+      )}
+      <div className="row full between">
+        <span>启用入站</span>
+        <Toggle
+          label="启用入站"
+          on={i.Enabled}
+          click={() => change({ ...i, Enabled: !i.Enabled })}
+        />
+      </div>
+      <small className="full hint">
+        没有有效用户时不开放端口。修改运行配置会重载内核，已有连接将断开。
+      </small>
+    </div>
+  );
+}
+function UserForm({
+  u,
+  change,
+  c,
+}: {
+  u: User;
+  change: (u: User) => void;
+  c: Config;
+}) {
+  return (
+    <div className="fields">
+      <label className="full">
+        用户名
+        <input
+          required
+          value={u.Name}
+          onChange={(e) => change({ ...u, Name: e.target.value })}
+          placeholder="输入唯一用户名"
+        />
+      </label>
+      <div className="full stack">
+        <small>关联入站 · 可多选</small>
+        <div className="fields">
+          {c.Inbounds.map((i) => (
+            <label className="row pillcheck" key={i.ID}>
+              <input
+                type="checkbox"
+                checked={u.Inbounds.includes(i.ID)}
+                onChange={(e) =>
+                  change({
+                    ...u,
+                    Inbounds: e.target.checked
+                      ? [...u.Inbounds, i.ID]
+                      : u.Inbounds.filter((id) => id !== i.ID),
+                  })
+                }
+              />
+              {i.Name}
+            </label>
+          ))}
+        </div>
+      </div>
+      <label>
+        流量配额 (GB)
+        <input
+          type="number"
+          min="0"
+          step="any"
+          placeholder="0 表示不限"
+          value={u.Quota || ""}
+          onChange={(e) => change({ ...u, Quota: +e.target.value })}
+        />
+      </label>
+      <label>
+        到期日 (UTC)
+        <input
+          type="date"
+          value={u.Expiry}
+          onChange={(e) => change({ ...u, Expiry: e.target.value })}
+        />
+      </label>
+      <details className="full">
+        <summary>连接凭据 · {u.UUID ? "已生成" : "保存时自动生成"}</summary>
+        <div className="stack">
+          <label>
+            UUID
+            <input
+              value={u.UUID}
+              onChange={(e) => change({ ...u, UUID: e.target.value })}
+              placeholder="自动生成"
+            />
+          </label>
+          <label>
+            密码
+            <input
+              minLength={8}
+              value={u.Password}
+              onChange={(e) => change({ ...u, Password: e.target.value })}
+              placeholder="自动生成"
+            />
+          </label>
+          <button
+            type="button"
+            className="link self"
+            onClick={() => change({ ...u, UUID: "", Password: "", Token: "" })}
+          >
+            <RefreshCw size={14} />
+            重新生成凭据与订阅地址
+          </button>
+        </div>
+      </details>
+      <div className="row between full">
+        启用用户
+        <Toggle
+          label="启用用户"
+          on={u.Enabled}
+          click={() => change({ ...u, Enabled: !u.Enabled })}
+        />
+      </div>
+      <small className="hint full">
+        流量为所有关联入站的上传和下载之和。留空表示不限流量或长期有效。
+      </small>
+    </div>
+  );
+}
+function Share({ u, ui }: { u: User; ui: UI }) {
+  const { s } = ui,
+    c = s.Config;
+  const [format, set] = useState(""),
+    [links, put] = useState<string[]>([]),
+    [index, choose] = useState(0);
+  const path = "./sub/" + u.Token;
+  const url = new URL(
+    path,
+    c.BaseURL ? c.BaseURL.replace(/\/$/, "") + "/" : document.baseURI,
+  ).href;
+  useEffect(() => {
+    fetch(path + "?format=raw")
+      .then(async (r) => {
+        if (r.ok) put((await r.text()).split("\n"));
+      })
+      .catch(() => ui.toast("获取分享链接失败"));
+  }, [u.Token]);
+  const value =
+    format === "node"
+      ? links[index]
+      : url + (format ? "?format=" + format : "");
+  const enabled = c.Inbounds.filter(
+    (i) => i.Enabled && u.Inbounds.includes(i.ID),
+  );
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(value);
+      ui.toast("已复制到剪贴板");
+    } catch {
+      ui.toast("请选中链接后手动复制");
+    }
+  };
+  if (!enabled.length || !["在线", "离线"].includes(available(u, s)))
+    return <Empty>订阅不可用，请检查用户状态与入站开关</Empty>;
+  return (
+    <div className="stack">
+      <div className="segments">
+        {["", "clash", "raw", "base64", "node"].map((key, j) => (
+          <button
+            type="button"
+            key={key}
+            className={key === format ? "selected" : ""}
+            onClick={() => set(key)}
+          >
+            {["sing-box", "Clash", "原始链接", "Base64", "单节点"][j]}
+          </button>
+        ))}
+      </div>
+      {format === "node" && (
+        <select value={index} onChange={(e) => choose(+e.target.value)}>
+          {enabled.map((i, j) => (
+            <option key={j} value={j}>
+              {i.Name}
+            </option>
+          ))}
+        </select>
+      )}
+      {value && (
+        <>
+          <div className="qr">
+            <QRCodeSVG value={value} size={192} level="M" />
+          </div>
+          <div className="row">
+            <input
+              readOnly
+              className="grow"
+              aria-label="订阅链接"
+              value={value}
+              onFocus={(e) => e.target.select()}
+            />
+            <button type="button" className="btn primary" onClick={copy}>
+              <Copy />
+              复制
+            </button>
+          </div>
+          {!format && (
+            <button
+              className="btn"
+              type="button"
+              onClick={async () => {
+                const r = await fetch(path);
+                if (r.ok) download("sing-box.json", await r.json());
+                else ui.toast("订阅不可用");
+              }}
+            >
+              <Download />
+              下载客户端配置
+            </button>
+          )}
+        </>
+      )}
+      <small className="hint">
+        {s.Demo
+          ? "演示链接仅供预览。"
+          : c.Host === "127.0.0.1"
+            ? "请在面板设置中将节点地址改为客户端可访问的地址。"
+            : "请妥善保管链接。"}{" "}
+        第三方客户端对不同协议的导入支持可能不同。
+      </small>
+    </div>
+  );
+}
+function Find({ ui }: { ui: UI }) {
+  const [q, set] = useState("");
+  const { go, open, s } = ui,
+    c = s.Config;
+  const results = [
+    ...pages.map((p) => ({ name: p, type: "页面", fn: () => go(p) })),
+    ...c.Inbounds.map((i) => ({
+      name: i.Name,
+      type: "入站 · " + i.Port,
+      fn: () => open({ kind: "in", item: i }),
+    })),
+    ...c.Users.map((u) => ({
+      name: u.Name,
+      type: "用户",
+      fn: () => open({ kind: "user", item: u }),
+    })),
+  ]
+    .filter((v) => matches(q, v.name, v.type))
+    .slice(0, 16);
+  return (
+    <div
+      className="stack"
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          results[0]?.fn();
+        }
+      }}
+    >
+      <SearchBox value={q} set={set} placeholder="搜索页面、入站或用户" />
+      <div className="picks">
+        {results.map((r, j) => (
+          <button className="pick" type="button" key={j} onClick={r.fn}>
+            <Search />
+            {r.name}
+            <small>{r.type}</small>
+            <ChevronRight />
+          </button>
+        ))}
+        {!results.length && <Empty>无匹配结果</Empty>}
+      </div>
+    </div>
+  );
+}
+function Alerts({ ui }: { ui: UI }) {
+  const [list, set] = useState<Entry[]>([]);
+  useEffect(() => {
+    sessionStorage.read = "1";
+    api<Entry[]>("logs")
+      .then((v) =>
+        set(
+          v
+            .filter((l) => l.Level === "error" || l.Level === "warn")
+            .reverse()
+            .slice(0, 6),
+        ),
+      )
+      .catch(() => {});
+  }, []);
+  return (
+    <div className="stack">
+      <p>
+        {ui.s.Started
+          ? "sing-box 内核运行正常"
+          : "内核已停止，请前往核心管理查看。"}
+      </p>
+      {ui.s.Demo && (
+        <div className="warning">
+          演示模式下仅模拟运行和统计，配置在面板重启后清空。
+        </div>
+      )}
+      {list.map((v, i) => (
+        <p key={i}>{v.Message}</p>
+      ))}
+      <button type="button" className="link" onClick={() => ui.go("系统日志")}>
+        查看系统日志
+        <ArrowRight size={15} />
+      </button>
+    </div>
+  );
+}
+export function Dialogs({ ui, d }: { ui: UI; d: Dialog }) {
+  const { s, open, apply, action, busy } = ui;
+  const [c] = useState(s.Config);
+  const { kind: k, index } = d;
+  const [i, changeIn] = useState<Inbound>(d.item),
+    [u, changeUser] = useState<User>(d.item),
+    [r, changeRule] = useState<Rule>(d.item),
+    [first, setFirst] = useState(""),
+    [raw, put] = useState(JSON.stringify(d.item, null, 2)),
+    [error, fail] = useState("");
+  const modal = useRef<HTMLFormElement>(null);
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement;
+    document.body.style.overflow = "hidden";
+    const el = modal.current!;
+    ((el.querySelector("input,textarea,select") as HTMLElement) || el).focus();
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") open(null);
+      if (e.key === "Tab") {
+        const a = Array.from(
+          el.querySelectorAll<HTMLElement>(
+            "button:not(:disabled),input,textarea,select,summary",
+          ),
+        ).filter((x) => x.offsetParent !== null);
+        if (e.shiftKey && document.activeElement === a[0]) {
+          e.preventDefault();
+          a.at(-1)?.focus();
+        } else if (!e.shiftKey && document.activeElement === a.at(-1)) {
+          e.preventDefault();
+          a[0]?.focus();
+        }
+      }
+    };
+    document.addEventListener("keydown", key);
+    return () => {
+      document.body.style.overflow = "";
+      document.removeEventListener("keydown", key);
+      before?.focus();
+    };
+  }, []);
+  const ii = k === "in" ? c.Inbounds.findIndex((v) => v.ID === i.ID) : -1;
+  const uj = k === "user" ? c.Users.findIndex((v) => v.ID === u.ID) : -1;
+  let title = d.title,
+    body: ReactNode,
+    save = "保存";
+  async function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (busy || !save) return;
+    fail("");
+    try {
+      switch (k) {
+        case "confirm":
+          await d.run!();
+          break;
+        case "in":
+          await apply({
+            ...c,
+            Inbounds: update(c.Inbounds, i, ii === -1 ? undefined : ii),
+            Users: first.trim()
+              ? [...c.Users, { ...newUser(i.ID), Name: first.trim() }]
+              : c.Users,
+          });
+          break;
+        case "user":
+          if (!u.Inbounds.length) throw Error("请至少选择一个入站");
+          await apply({
+            ...c,
+            Users: update(c.Users, u, uj === -1 ? undefined : uj),
+          });
+          break;
+        case "rule":
+          await apply({ ...c, Rules: update(c.Rules, r, index) });
+          break;
+        case "dnsRaw":
+          await apply({ ...c, DNS: JSON.parse(raw) });
+          break;
+        case "out":
+        case "dns": {
+          const o: Outbound = JSON.parse(raw);
+          if (!o.tag?.trim() || !o.type?.trim())
+            throw Error("请填写 tag 和 type");
+          await apply(
+            k === "out"
+              ? { ...c, Outbounds: update(c.Outbounds, o, index) }
+              : {
+                  ...c,
+                  DNS: { ...c.DNS, servers: update(c.DNS.servers, o, index) },
+                },
+          );
+          break;
+        }
+        case "password": {
+          const data = Object.fromEntries(new FormData(e.currentTarget));
+          if (data.New !== data.Repeat) throw Error("两次新密码不一致");
+          await action(
+            "password",
+            { Username: s.Admin, Password: data.Password, New: data.New },
+            "密码已更新",
+          );
+        }
+      }
+    } catch (err) {
+      fail((err as Error).message);
+    }
+  }
+  switch (k) {
+    case "in":
+      title = ii === -1 ? "新建入站" : "编辑入站";
+      body = (
+        <InForm
+          i={i}
+          change={changeIn}
+          editing={ii !== -1}
+          first={first}
+          setFirst={setFirst}
+        />
+      );
+      break;
+    case "user":
+      title = uj === -1 ? "添加用户" : "编辑用户";
+      body = <UserForm u={u} change={changeUser} c={c} />;
+      if (!c.Inbounds.length) {
+        save = "";
+        body = (
+          <Empty>
+            请先添加入站
+            <button
+              type="button"
+              className="link"
+              onClick={() => ui.go("入站管理")}
+            >
+              前往入站管理
+            </button>
+          </Empty>
+        );
+      }
+      break;
+    case "share":
+      title = "订阅与分享 · " + u.Name;
+      save = "";
+      body = <Share u={u} ui={ui} />;
+      break;
+    case "members":
+      title = i.Name + " · 关联用户";
+      save = "";
+      body = (
+        <div className="stack">
+          <button
+            className="btn primary self"
+            type="button"
+            onClick={() => open({ kind: "user", item: newUser(i.ID) })}
+          >
+            <UserPlus />
+            添加用户
+          </button>
+          <div className="picks">
+            {c.Users.filter((v) => v.Inbounds.includes(i.ID)).map((v) => (
+              <button
+                type="button"
+                key={v.ID}
+                className="pick"
+                onClick={() => open({ kind: "user", item: v })}
+              >
+                <UsersRound />
+                {v.Name}
+                <small>{available(v, s)}</small>
+                <ChevronRight />
+              </button>
+            ))}
+          </div>
+        </div>
+      );
+      break;
+    case "rule":
+      title = index === undefined ? "新建规则" : "编辑规则";
+      body = (
+        <div className="stack">
+          <label>
+            匹配方式
+            <select
+              value={r.Field}
+              onChange={(e) =>
+                changeRule({
+                  ...r,
+                  Field: e.target.value,
+                  Value: e.target.value === "ip_is_private" ? "true" : "",
+                })
+              }
+            >
+              {Object.entries(label).map(([k, v]) => (
+                <option value={k} key={k}>
+                  {v}
+                </option>
+              ))}
+            </select>
+          </label>
+          {r.Field === "inbound" ? (
+            <label>
+              入站
+              <select
+                required
+                value={r.Value}
+                onChange={(e) => changeRule({ ...r, Value: e.target.value })}
+              >
+                <option value="">选择入站</option>
+                {c.Inbounds.map((v) => (
+                  <option key={v.ID} value={v.ID}>
+                    {v.Name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : (
+            r.Field !== "ip_is_private" && (
+              <label>
+                匹配内容
+                <input
+                  required
+                  value={r.Value}
+                  placeholder={
+                    r.Field === "network"
+                      ? "tcp 或 udp"
+                      : "多个值使用英文逗号分隔"
+                  }
+                  onChange={(e) => changeRule({ ...r, Value: e.target.value })}
+                />
+              </label>
+            )
+          )}
+          <label>
+            目标出站
+            <select
+              value={r.Target}
+              onChange={(e) => changeRule({ ...r, Target: e.target.value })}
+            >
+              <option value="direct">direct · 直连</option>
+              <option value="reject">reject · 阻断</option>
+              {c.Outbounds.map((o) => (
+                <option key={o.tag}>{o.tag}</option>
+              ))}
+            </select>
+          </label>
+        </div>
+      );
+      break;
+    case "out":
+    case "dns":
+    case "dnsRaw":
+      title =
+        k === "dnsRaw"
+          ? "完整 DNS 配置"
+          : (index === undefined ? "新建" : "编辑") +
+            (k === "out" ? "出站" : " DNS 服务器");
+      body = (
+        <EndpointForm
+          raw={raw}
+          put={put}
+          kind={k}
+          c={c}
+          editing={index !== undefined}
+        />
+      );
+      break;
+    case "search":
+      title = "快速搜索";
+      save = "";
+      body = <Find ui={ui} />;
+      break;
+    case "notifications":
+      title = "通知";
+      save = "";
+      body = <Alerts ui={ui} />;
+      break;
+    case "confirm":
+      save = "确认";
+      body = <p>{d.message}</p>;
+      break;
+    case "password":
+      title = "修改密码";
+      body = (
+        <div className="stack">
+          {["Password", "New", "Repeat"].map((k, j) => (
+            <label key={k}>
+              {["当前密码", "新密码", "确认新密码"][j]}
+              <input
+                type="password"
+                name={k}
+                key={k}
+                required
+                minLength={j ? 12 : 1}
+                autoComplete={j ? "new-password" : "current-password"}
+              />
+            </label>
+          ))}
+        </div>
+      );
+  }
+  return (
+    <div
+      className="layer"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && !busy) open(null);
+      }}
+    >
+      <form
+        className="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        tabIndex={-1}
+        ref={modal}
+        onSubmit={submit}
+      >
+        <div className="row between modalhead">
+          <h2>{title}</h2>
+          <button
+            type="button"
+            className="icon"
+            aria-label="关闭"
+            onClick={() => open(null)}
+          >
+            <X size={19} />
+          </button>
+        </div>
+        <div className="modalbody">
+          {body}
+          {error && (
+            <p role="alert" className="warning">
+              {error}
+            </p>
+          )}
+        </div>
+        {save && (
+          <div className="modalfoot">
+            {s.Demo && <small>演示模式 · 仅临时保存</small>}
+            <button type="button" className="btn" onClick={() => open(null)}>
+              取消
+            </button>
+            <button className="btn primary" disabled={busy}>
+              {busy ? "处理中…" : save}
+            </button>
+          </div>
+        )}
+      </form>
+    </div>
+  );
+}
+function EndpointForm({
+  raw,
+  put,
+  kind,
+  editing,
+  c,
+}: {
+  raw: string;
+  put: (v: string) => void;
+  kind: string;
+  editing: boolean;
+  c: Config;
+}) {
+  const [code, show] = useState(kind === "dnsRaw");
+  const dns = kind === "dns";
+  const get = (): Outbound | null => {
+    try {
+      const o = JSON.parse(raw);
+      return typeof o?.type === "string" ? o : null;
+    } catch {
+      return null;
+    }
+  };
+  const o = get();
+  const types = dns
+    ? ["udp", "tcp", "tls", "https", "local"]
+    : [
+        "socks",
+        "http",
+        "shadowsocks",
+        "vless",
+        "vmess",
+        "trojan",
+        "anytls",
+        "hysteria2",
+        "tuic",
+        "selector",
+        "urltest",
+      ];
+  const data = (patch: Partial<Outbound>) =>
+    put(JSON.stringify({ ...o, ...patch }, null, 2));
+  function select(t: string) {
+    const a: Outbound = { tag: o?.tag || "", type: t };
+    if (t === "urltest" || t === "selector") a.outbounds = ["direct"];
+    else if (t !== "local") {
+      a.server = o?.server || "";
+      a.server_port =
+        (
+          {
+            udp: 53,
+            tcp: 53,
+            tls: 853,
+            http: 8080,
+            socks: 1080,
+            shadowsocks: 8388,
+          } as Record<string, number>
+        )[t] || 443;
+      if (["trojan", "tuic", "anytls", "hysteria2"].includes(t))
+        a.tls = { enabled: true };
+      if (t === "shadowsocks") a.method = "aes-256-gcm";
+    }
+    put(JSON.stringify(a, null, 2));
+  }
+  const field = (
+    k: string,
+    name: string,
+    required = false,
+    type = "text",
+    placeholder = "",
+  ) => (
+    <label>
+      {name}
+      <input
+        type={type}
+        required={required}
+        min={type === "number" ? 1 : undefined}
+        max={type === "number" ? 65535 : undefined}
+        value={String(o?.[k] ?? "")}
+        placeholder={placeholder}
+        onChange={(e) =>
+          data({ [k]: type === "number" ? +e.target.value : e.target.value })
+        }
+      />
+    </label>
+  );
+  const t = o?.type || "",
+    group = ["selector", "urltest"].includes(t),
+    tls = o?.tls as { enabled?: boolean; server_name?: string } | undefined;
+  return (
+    <div className="stack">
+      {kind !== "dnsRaw" && (
+        <div className="segments self">
+          <button
+            className={!code ? "selected" : ""}
+            disabled={!o}
+            type="button"
+            onClick={() => show(false)}
+          >
+            表单
+          </button>
+          <button
+            className={code ? "selected" : ""}
+            type="button"
+            onClick={() => show(true)}
+          >
+            JSON
+          </button>
+        </div>
+      )}
+      {code || !o ? (
+        <label>
+          sing-box JSON
+          <textarea
+            spellCheck={false}
+            required
+            value={raw}
+            onChange={(e) => put(e.target.value)}
+          />
+        </label>
+      ) : (
+        <div className="fields">
+          {field("tag", "标识名称 · Tag", true, "text", "输入唯一标识")}
+          <label>
+            类型
+            <select
+              value={t}
+              disabled={editing}
+              onChange={(e) => select(e.target.value)}
+            >
+              {Array.from(new Set([...types, t])).map((x) => (
+                <option key={x} value={x}>
+                  {names[x] || x.toUpperCase()}
+                </option>
+              ))}
+            </select>
+          </label>
+          {!group && t !== "local" && (
+            <>
+              {field("server", "服务器地址", true)}
+              {field("server_port", "端口", true, "number")}
+            </>
+          )}
+          {["vless", "vmess", "tuic"].includes(t) &&
+            field("uuid", "UUID", true)}
+          {["http", "socks"].includes(t) && field("username", "用户名")}
+          {t === "shadowsocks" && field("method", "加密方式", true)}
+          {!dns &&
+            !group &&
+            !["vless", "vmess"].includes(t) &&
+            field(
+              "password",
+              "密码",
+              !["http", "socks"].includes(t),
+              "password",
+            )}
+          {group && (
+            <div className="stack full">
+              <small>成员出站</small>
+              <div className="fields">
+                {["direct", ...c.Outbounds.map((a) => a.tag)]
+                  .filter((tag) => tag !== o.tag)
+                  .map((x) => {
+                    const selected = Array.isArray(o.outbounds)
+                      ? o.outbounds
+                      : [];
+                    return (
+                      <label key={x} className="row pillcheck">
+                        <input
+                          type="checkbox"
+                          checked={selected.includes(x)}
+                          onChange={(e) =>
+                            data({
+                              outbounds: e.target.checked
+                                ? [...selected, x]
+                                : selected.filter((a) => a !== x),
+                            })
+                          }
+                        />
+                        {x}
+                      </label>
+                    );
+                  })}
+              </div>
+            </div>
+          )}
+          {["vless", "vmess", "http", "trojan"].includes(t) && (
+            <div className="row between full">
+              TLS
+              <Toggle
+                label="TLS"
+                on={!!tls?.enabled}
+                click={() => data({ tls: { ...tls, enabled: !tls?.enabled } })}
+              />
+            </div>
+          )}
+          {(tls?.enabled || (dns && ["https", "tls"].includes(t))) && (
+            <label className="full">
+              服务名称 · SNI
+              <input
+                value={tls?.server_name || ""}
+                onChange={(e) =>
+                  data({
+                    tls: { ...tls, enabled: true, server_name: e.target.value },
+                  })
+                }
+              />
+            </label>
+          )}
+        </div>
+      )}
+      <small className="hint">
+        {kind === "dnsRaw"
+          ? "请使用新版 DNS 服务器格式，final 指定默认解析器。"
+          : "切换到 JSON 可以编辑高级选项，已填写的字段会保留。"}
+      </small>
+    </div>
+  );
+}

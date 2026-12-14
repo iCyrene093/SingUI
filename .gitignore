@@ -1,0 +1,13 @@
+node_modules
+dist
+singui
+*.db*
+*.log
+*.tar.gz
+release/
+tests/
+*_test.go
+test-results/
+playwright-report/
+coverage/
+coverage.out
