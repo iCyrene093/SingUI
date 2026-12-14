@@ -6,7 +6,7 @@ SingUI 使用 Go、SQLite 和嵌入式 React 界面，运行时无需 Node.js �
 
 使用 [一键安装](../README.md#一键安装) 前请准备 curl、CA 证书、tar、gzip、sha256sum 和可执行的临时目录。面板为静态链接的 Linux 程序，提供 amd64、arm64、ARMv7、386 和 riscv64 安装包。复用的外部内核仍须兼容本机系统。
 
-安装脚本支持 systemd、OpenRC、使用 `/var/service` 的 runit，以及提供 update-rc.d 和 start-stop-daemon 的 SysVinit。脚本会尝试通过 apt、dnf、yum、apk、pacman、zypper 或 xbps-install 补齐依赖。其他发行版可预装 Python 3.6+、curl 和账户管理工具。域名模式还需要 Certbot、OpenSSL 和续期计划。极简容器没有服务管理器时请手动运行。
+安装脚本支持 systemd、OpenRC、使用 `/var/service` 的 runit，以及提供 update-rc.d 和 start-stop-daemon 的 SysVinit。脚本会尝试通过 apt、dnf、yum、apk、pacman、zypper 或 xbps-install 补齐依赖。其他发行版可预装 Python 3.6+、curl 和账户管理工具。域名模式需要 systemd 定时器或 cron。仅在需要 SingUI 签发和管理证书时安装 Certbot。极简容器没有服务管理器时请手动运行。
 
 ## 安装与升级
 
@@ -16,7 +16,7 @@ SingUI 使用 Go、SQLite 和嵌入式 React 界面，运行时无需 Node.js �
 
 在终端按提示选择访问方式。
 
-- **域名 HTTPS** 是推荐方式。先将域名 A 记录指向服务器，如有 AAAA 记录也要正确解析。保持公网 TCP 80 可达且空闲，供 Certbot standalone 签发和续期。指定域名即同意 [Let’s Encrypt 服务条款](https://letsencrypt.org/repository/)。此证书保护面板和订阅入口，代理入站的证书需另行配置。
+- **域名 HTTPS** 是推荐方式。输入域名后自动检测并复用本机证书。面板证书保护管理和订阅入口，代理入站的证书需另行配置。
 - **仅本机访问** 是无域名时的默认选项。按安装提示使用 SSH 转发，在本机打开面板。
 - **IP 直连** 需要明确确认。不推荐使用，HTTP 明文传输会让管理员密码、会话、订阅和配置面临被截获或篡改的风险。请只允许可信网络访问。
 
@@ -27,8 +27,16 @@ SingUI 使用 Go、SQLite 和嵌入式 React 界面，运行时无需 Node.js �
 ```sh
 sudo sh SingUI-linux-amd64.run
 sudo sh SingUI-linux-amd64.run --domain panel.example.com --email admin@example.com
+sudo sh SingUI-linux-amd64.run --domain panel.example.com --tls-cert /etc/ssl/panel/fullchain.pem --tls-key /etc/ssl/panel/privkey.pem
 sudo sh SingUI-linux-amd64.run --local --core /usr/local/bin/sing-box --config /etc/sing-box
 ```
+
+### HTTPS 证书
+
+- **复用已有证书。** 安装器会检查 Certbot 的 `/etc/letsencrypt/live/*`、acme.sh 的 `/root/.acme.sh` 和 `/etc/acme.sh`，以及 `/root/cert`、`/etc/nginx/ssl`、`/etc/ssl/certs` 和宝塔面板的常见证书布局。支持多域名、通配符和带编号的证书目录。优先选择明确包含该域名的证书，同等条件下选择到期更晚的证书。
+- **指定其他路径。** 同时传入 `--tls-cert` 和 `--tls-key`，使用完整 PEM 证书链和未加密私钥的绝对路径。文件和所在目录应归 root 所有，其他用户不可写。安装器会检查域名、有效期、系统信任链和私钥。指定的证书校验失败时会停止安装，不会另行申请。
+- **自动签发。** 自动检测未找到可用证书时，SingUI 使用 Certbot standalone 申请并续期。请将域名 A 记录及已有的 AAAA 记录正确解析到服务器，保持公网 TCP 80 可达且空闲。使用自动签发即同意 [Let’s Encrypt 服务条款](https://letsencrypt.org/repository/)。
+- **续期和热加载。** 复用证书时，请保留原工具的续期任务。SingUI 不修改原始证书和私钥权限，也不需要为复用额外开放 80 端口。Certbot 部署钩子可在续期后立即同步，外部证书另有每 15 分钟一次的同步检查。校验通过后，面板自动切换证书，新连接会使用新证书，无需重启。文件更新不完整或校验失败时继续使用上一次有效的副本。
 
 ### 已安装的 sing-box
 
@@ -55,12 +63,15 @@ sudo /usr/local/sbin/singui-uninstall
 
 ## 运行与维护
 
-程序在 `/opt/singui/current`，数据库在 `/var/lib/singui/singui.db`，安装记录在 `/etc/singui`。systemd 由 `singui-renew.timer` 每天检查两次证书，其他系统使用 cron 或周期任务，请确保调度服务正在运行。续期钩子校验证书和私钥后自动切换，面板无需重启。
+程序在 `/opt/singui/current`，数据库在 `/var/lib/singui/singui.db`，安装记录在 `/etc/singui`。证书来源记录在 `/etc/singui/tls-source.json`。systemd 使用 `singui-renew.timer`，其他系统使用 cron 或周期任务，请确保调度服务运行。SingUI 自行签发的证书在 systemd 下每天检查两次续期。
 
 ```sh
 sudo systemctl status singui
 sudo journalctl -u singui -n 100
 sudo systemctl list-timers singui-renew.timer
+# 立即从记录的来源同步证书
+sudo python3 -I /opt/singui/current/installer.py sync-tls
+# 仅对 SingUI 自行签发的证书测试续期
 sudo certbot renew --dry-run --cert-name singui-panel.example.com
 ```
 

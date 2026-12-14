@@ -31,6 +31,8 @@ RECORD = ETC / "install.conf"
 META = ETC / "install.json"
 BACKUPS = Path("/var/backups/singui")
 UNINSTALL = Path("/usr/local/sbin/singui-uninstall")
+LIVE = Path("/etc/letsencrypt/live")
+TLS_SOURCE = ETC / "tls-source.json"
 HOOK = Path("/etc/letsencrypt/renewal-hooks/deploy/90-singui")
 SYSTEMD = Path("/etc/systemd/system")
 ORIGINAL = "sing-box"
@@ -345,7 +347,7 @@ def access(args, previous):
         return "local", "127.0.0.1"
     domain = args.domain
     if not domain and not args.ip:
-        domain = ask("请输入面板域名（推荐 HTTPS，自动签发并续期证书；回车选择无域名模式）\n> ")
+        domain = ask("请输入面板域名（推荐 HTTPS，优先复用本机证书，无可用证书时自动申请并续期；回车选择无域名模式）\n> ")
         if not domain:
             choice = ask(
                 "1. 仅本机访问，通过 SSH 转发（默认）\n2. IP 直连，HTTP 明文传输（不推荐）\n请选择 [1/2]："
@@ -611,36 +613,158 @@ def as_user(*cmd, **kw):
     )
 
 
-def certificate(domain, email):
-    if HOOK.exists() and not RECORD.exists() and not (ETC / "lineage").exists():
-        fail("证书续期钩子路径已被占用，未覆盖。")
-    ensure("certbot")
-    ensure("openssl")
-    name = "singui-" + domain
-    lineage = "/etc/letsencrypt/live/" + name
-    contact = ["--email", email] if email else ["--register-unsafely-without-email"]
-    run(
-        "certbot",
-        "certonly",
-        "--non-interactive",
-        "--standalone",
-        "--agree-tos",
-        "--keep-until-expiring",
-        "--cert-name",
-        name,
-        "-d",
-        domain,
-        *contact,
+def tls_candidates():
+    # Keep the live paths, not their current symlink targets. Certbot may name a
+    # lineage after another SAN, a wildcard's parent, or an arbitrary cert-name.
+    for root in (LIVE, Path("/root/cert"), Path("/etc/nginx/ssl"), Path("/www/server/panel/vhost/cert")):
+        for folder in [root, *sorted(root.glob("*"))]:
+            if folder.is_dir():
+                yield folder / "fullchain.pem", folder / "privkey.pem"
+                yield folder / "fullchain.pem", folder / "private.key"
+    for root in (Path("/root/.acme.sh"), Path("/etc/acme.sh")):
+        for cert in sorted(root.glob("*/fullchain.cer")):
+            name = re.sub("_ecc$", "", cert.parent.name)
+            yield cert, cert.parent / (name + ".key")
+    for root in (Path("/etc/nginx/ssl"), Path("/etc/ssl/certs")):
+        for cert in sorted(root.glob("*.crt")):
+            key_dir = Path("/etc/ssl/private") if root.name == "certs" else root
+            yield cert, key_dir / (cert.stem + ".key")
+
+
+def safe_tls_path(path):
+    # A root timer must never follow a path controlled by the panel or another user.
+    if not path.is_absolute() or ".." in path.parts or not path.is_file():
+        return False
+    resolved = path.resolve(strict=True)
+    if resolved.stat().st_size > 1024 * 1024:
+        return False
+    for item in {path, *path.parents, resolved, *resolved.parents}:
+        st = item.stat()
+        if st.st_uid != 0 or st.st_mode & 0o022:
+            return False
+    return True
+
+
+def tls_score(binary, domain, cert, key):
+    # Exact SAN before wildcard, then the latest expiration.
+    result = run(
+        binary, "-check-tls", "-domain", domain, "-tls-cert", cert, "-tls-key", key,
+        stdout=subprocess.PIPE, stderr=DEVNULL, check=False, timeout=15,
     )
-    atomic(ETC / "lineage", lineage + "\n")
-    atomic(HOOK, (ROOT / "scripts/renew.sh").read_bytes(), 0o700)
-    run(HOOK, env=dict(os.environ, RENEWED_LINEAGE=lineage))
-    cmd = shutil.which("certbot") + " renew --quiet --cert-name " + name
+    if result.returncode == 0:
+        exact, expires = result.stdout.split()
+        return int(exact), int(expires)
+
+
+def find_certificate(binary, domain, requested, preferred=None):
+    best = None
+    for cert, key in ([requested] if requested else tls_candidates()):
+        try:
+            if not safe_tls_path(cert) or not safe_tls_path(key):
+                continue
+        except (OSError, RuntimeError):
+            continue
+        score = tls_score(binary, domain, cert, key)
+        if score and cert == preferred:
+            return cert, key
+        if score and (not best or score > best[0]):
+            best = score, (cert, key)
+    if best:
+        return best[1]
+    if requested:
+        fail("指定或已复用的证书不可用，请检查路径权限、域名、有效期、完整信任链及私钥。未重新签发。")
+
+
+def deploy_certificate(source, binary):
+    cert, key = Path(source["cert"]), Path(source["key"])
+    if not safe_tls_path(cert) or not safe_tls_path(key):
+        fail("证书或私钥路径不安全或不可读，保留现有证书。")
+    tls = ETC / "tls"
+    chain, private = cert.read_bytes(), key.read_bytes()
+    if (tls / "cert.pem").is_file() and (tls / "key.pem").is_file():
+        if chain == (tls / "cert.pem").read_bytes() and private == (tls / "key.pem").read_bytes():
+            return
+    # Validate the snapshot itself: the issuer may rotate the two files separately.
+    folder = Path(tempfile.mkdtemp(prefix="pair.", dir=str(ETC)))
+    link = ETC / (folder.name + ".link")
+    try:
+        gid = pwd.getpwnam("singui").pw_gid
+        atomic(folder / "cert.pem", chain, 0o640, gid)
+        atomic(folder / "key.pem", private, 0o640, gid)
+        if not tls_score(binary, source["domain"], folder / "cert.pem", folder / "key.pem"):
+            fail("证书未通过校验，保留现有证书。")
+        old = Path(os.readlink(str(tls))) if tls.is_symlink() else None
+        os.chown(str(folder), 0, gid)
+        folder.chmod(0o750)
+        link.symlink_to(folder)
+        link.replace(tls)
+    except BaseException:
+        unlink(link)
+        shutil.rmtree(str(folder))
+        raise
+    if old and old.parent == ETC and re.fullmatch(r"pair\.[a-zA-Z0-9_-]+", old.name):
+        shutil.rmtree(str(old), ignore_errors=True)
+
+
+def certificate(domain, args, binary):
+    name = "singui-" + domain
+    own = LIVE / name
+    previous = json.loads(TLS_SOURCE.read_text()) if TLS_SOURCE.exists() else None
+    legacy = ETC / "lineage"
+    managed = previous["managed"] if previous else (
+        legacy.is_file() and legacy.read_text().strip() == str(own)
+    )
+    requested = None
+    if args.tls_cert:
+        requested = args.tls_cert, args.tls_key
+    elif previous and not managed:
+        requested = Path(previous["cert"]), Path(previous["key"])
+    pair = find_certificate(binary, domain, requested, own / "fullchain.pem" if managed else None)
+    if pair:
+        cert, key = pair
+        managed = managed and cert == own / "fullchain.pem" and key == own / "privkey.pem"
+        print("复用本机证书", cert)
+    else:
+        print("未检测到可用的本机证书，将使用 Certbot 签发。")
+        ensure("certbot")
+        contact = ["--email", args.email] if args.email else ["--register-unsafely-without-email"]
+        run(
+            "certbot", "certonly", "--non-interactive", "--standalone", "--agree-tos",
+            "--keep-until-expiring", "--cert-name", name, "-d", domain, *contact,
+        )
+        cert, key = own / "fullchain.pem", own / "privkey.pem"
+        managed = True
+    source = {"domain": domain, "cert": str(cert), "key": str(key), "managed": managed}
+    deploy_certificate(source, binary)
+    return source
+
+
+def configure_renewal(source):
+    managed = source["managed"]
+    cert = Path(source["cert"])
+    lineage = ETC / "lineage"
+    old = json.loads(TLS_SOURCE.read_text()) if TLS_SOURCE.exists() else {}
+    if managed:
+        ensure("certbot")
+    # Leave unrelated deploy hooks untouched. The timer also covers missed hooks,
+    # external ACME clients, or a Certbot installation outside the usual layout.
+    if cert.parent.parent == LIVE:
+        if (not HOOK.exists() and not HOOK.is_symlink()) or owns_hook(old):
+            atomic(lineage, str(cert.parent) + "\n")
+            atomic(HOOK, (ROOT / "scripts/renew.sh").read_bytes(), 0o700)
+            source["hook_sha256"] = digest(HOOK)
+    else:
+        if owns_hook(old):
+            unlink(HOOK)
+        unlink(lineage)
+    atomic(TLS_SOURCE, json.dumps(source))
+    cmd = f"{sys.executable} -I /opt/singui/current/installer.py sync-tls --scheduled"
+    interval = "daily" if managed else "15min"
     if INIT == "systemd":
         atomic(
             SYSTEMD / "singui-renew.service",
             f"""[Unit]
-Description=Renew SingUI certificate
+Description=Update SingUI certificate
 After=network-online.target
 [Service]
 Type=oneshot
@@ -648,13 +772,13 @@ ExecStart={cmd}
 """,
             0o644,
         )
+        schedule = "OnCalendar=*-*-* 03,15:00:00\nRandomizedDelaySec=1h" if managed else "OnCalendar=*:0/15"
         atomic(
             SYSTEMD / "singui-renew.timer",
-            """[Unit]
-Description=Check SingUI certificate twice a day
+            f"""[Unit]
+Description=Check SingUI certificate
 [Timer]
-OnCalendar=*-*-* 03,15:00:00
-RandomizedDelaySec=1h
+{schedule}
 Persistent=true
 [Install]
 WantedBy=timers.target
@@ -663,26 +787,54 @@ WantedBy=timers.target
         )
         reload_services()
         run("systemctl", "enable", "--now", "singui-renew.timer")
-    elif Path("/etc/periodic/daily").is_dir():
-        atomic(Path("/etc/periodic/daily/singui-renew"), "#!/bin/sh\nexec " + cmd + "\n", 0o755)
-        if INIT == "openrc" and not status("crond")[0]:
-            service("crond", "enable")
-            service("crond", "start")
+        return
+
+    periodic = Path("/etc/periodic") / interval
+    if periodic.is_dir():
+        atomic(periodic / "singui-renew", "#!/bin/sh\nexec " + cmd + "\n", 0o755)
+        other = "15min" if managed else "daily"
+        unlink(periodic.parent / other / "singui-renew")
+        if INIT == "openrc" and shutil.which("apk") and not service_path("crond").exists():
+            ensure("/etc/init.d/crond", "busybox-openrc")
     else:
         if not (shutil.which("cron") or shutil.which("crond")):
             if shutil.which("apt-get"):
                 ensure("cron")
             else:
                 ensure("crond", "cronie")
-        atomic(Path("/etc/cron.d/singui-renew"), "37 3,15 * * * root " + cmd + "\n", 0o644)
-        for scheduler in ("cron", "crond", "cronie"):
-            if service_path(scheduler).exists():
-                if not status(scheduler)[0]:
-                    service(scheduler, "enable")
-                    service(scheduler, "start")
-                break
-        else:
-            print("已安装续期计划，请确保系统 cron 服务运行。")
+        schedule = "37 3,15" if managed else "*/15 *"
+        atomic(Path("/etc/cron.d/singui-renew"), f"{schedule} * * * root {cmd}\n", 0o644)
+    for scheduler in ("cron", "crond", "cronie"):
+        if service_path(scheduler).exists():
+            active, enabled = status(scheduler)
+            if not enabled:
+                service(scheduler, "enable")
+            if not active:
+                service(scheduler, "start")
+            break
+    else:
+        print("已安装证书同步计划，请确保系统 cron 服务运行。")
+
+
+def owns_hook(source):
+    if not HOOK.is_file() or HOOK.is_symlink():
+        return False
+    if source:
+        return source.get("hook_sha256") == digest(HOOK)
+    # Before v0.0.4alpha the deploy hook was recorded only by its lineage.
+    return (ETC / "lineage").is_file() and b"base=/etc/singui\n" in HOOK.read_bytes()
+
+
+def sync_certificate(scheduled):
+    os.environ["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    source = json.loads(TLS_SOURCE.read_text())
+    if scheduled and source["managed"]:
+        renewed = run("certbot", "renew", "--quiet", "--cert-name", "singui-" + source["domain"], check=False)
+        # Another Certbot instance may have rotated the files despite a lock conflict.
+        deploy_certificate(source, CURRENT / "singui")
+        renewed.check_returncode()
+        return
+    deploy_certificate(source, CURRENT / "singui")
 
 
 def activate(folder):
@@ -751,6 +903,8 @@ def install(args):
     mode, host = access(args, previous)
     if args.email and (mode != "https" or not re.fullmatch(r"[\w.+-]+@[\w.-]+\.[a-zA-Z]+", args.email)):
         fail("请检查域名及邮箱参数")
+    if bool(args.tls_cert) != bool(args.tls_key) or (args.tls_cert and mode != "https"):
+        fail("请在域名模式下同时指定 --tls-cert 和 --tls-key。")
     ensure("curl")
     active, enabled = False, False
     if upgrade:
@@ -843,7 +997,7 @@ def install(args):
     as_user(release / "singui", "-check-core", "-core", release / "sing-box", *seed, timeout=30)
     tls = []
     if mode == "https":
-        certificate(host, args.email)
+        tls_source = certificate(host, args, release / "singui")
         tls = ["-tls-cert", ETC / "tls/cert.pem", "-tls-key", ETC / "tls/key.pem"]
     listen = "127.0.0.1" if mode == "local" else ("[::]" if ":" in host else "0.0.0.0")
     bootstrap = ETC / "bootstrap"
@@ -886,6 +1040,8 @@ def install(args):
             # Once imported, future restarts rely exclusively on the database.
             write_service("singui", cmd[:-2], DATA, True)
             reload_services()
+        if mode == "https":
+            configure_renewal(tls_source)
         atomic(UNINSTALL, (ROOT / "scripts/uninstall.sh").read_bytes(), 0o755)
         atomic(META, json.dumps(meta))
         address = host if mode == "https" else ("ip:" + host if mode == "ip" else "")
@@ -909,7 +1065,7 @@ def install(args):
         if takeover:
             original_state({"active": active, "enabled": enabled})
         if not upgrade and DATA.exists():
-            if mode == "https":
+            if mode == "https" and TLS_SOURCE.exists():
                 disable_renewal()
             failed = Path(tempfile.mkdtemp(prefix="failed-", dir=str(BACKUPS)))
             for path in (DATA, ETC):
@@ -934,7 +1090,10 @@ def install(args):
     elif mode == "ip":
         print("不推荐 IP 明文访问，账号、会话和配置可能被截获。请将防火墙限制到可信来源。")
     else:
-        print(f"请放行 TCP 80 和 {port}，已配置证书自动续期。")
+        if tls_source["managed"]:
+            print(f"请放行 TCP 80 和 {port}，已配置证书自动续期。")
+        else:
+            print(f"请放行 TCP {port}。证书由原工具续期，请保持其续期任务运行。SingUI 会自动同步，无需重启。")
     print("卸载：sudo /usr/local/sbin/singui-uninstall")
 
 
@@ -943,8 +1102,11 @@ def disable_renewal():
         run("systemctl", "disable", "--now", "singui-renew.timer")
         unlink(SYSTEMD / "singui-renew.timer")
         unlink(SYSTEMD / "singui-renew.service")
-    for path in (HOOK, Path("/etc/periodic/daily/singui-renew"), Path("/etc/cron.d/singui-renew")):
-        unlink(path)
+    source = json.loads(TLS_SOURCE.read_text()) if TLS_SOURCE.exists() else {}
+    if owns_hook(source):
+        unlink(HOOK)
+    for path in ("periodic/daily", "periodic/15min", "cron.d"):
+        unlink(Path("/etc") / path / "singui-renew")
 
 
 def uninstall(args):
@@ -1027,7 +1189,7 @@ def uninstall(args):
                     fail("独立服务启动失败")
         if panel_enabled:
             service("singui", "disable")
-        if (ETC / "lineage").is_file():
+        if TLS_SOURCE.is_file() or (ETC / "lineage").is_file():
             disable_renewal()
     except BaseException:
         if new_service:
@@ -1072,24 +1234,34 @@ def main():
         group.add_argument("--ip")
         group.add_argument("--local", action="store_true")
         parser.add_argument("--email")
+        parser.add_argument("--tls-cert", type=Path)
+        parser.add_argument("--tls-key", type=Path)
         parser.add_argument("--core", type=Path)
         parser.add_argument("--config", action="append", type=Path)
         parser.add_argument("--accept-http-risk", action="store_true")
         parser.add_argument("--takeover", action="store_true")
+    elif sys.argv[1] == "sync-tls":
+        parser.add_argument("--scheduled", action="store_true")
     else:
         group.add_argument("--restore", action="store_true")
         group.add_argument("--keep", action="store_true")
     args = parser.parse_args(sys.argv[2:])
     if os.geteuid() != 0:
         fail("请使用 sudo 或 root 运行。")
-    INIT = init_type()
+    if sys.argv[1] != "sync-tls":
+        INIT = init_type()
     with open("/run/singui-install.lock", "a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
+            if sys.argv[1] == "sync-tls":
+                # Certbot can call the deploy hook from inside our own renewal.
+                return
             fail("另一个安装或卸载正在运行。")
         if sys.argv[1] == "install":
             install(args)
+        elif sys.argv[1] == "sync-tls":
+            sync_certificate(args.scheduled)
         else:
             uninstall(args)
 

@@ -419,6 +419,7 @@ func main() {
 	prefix := flag.String("base-path", "", "panel path, e.g. /private")
 	cert := flag.String("tls-cert", "", "panel full chain")
 	key := flag.String("tls-key", "", "panel private key")
+	checkTLS := flag.Bool("check-tls", false, "verify the server certificate and key for -domain without starting services")
 	domain := flag.String("domain", "", "initial node host")
 	convert := flag.Bool("import-config", false, "convert native sing-box files to a first-run configuration on stdout")
 	dir := flag.String("core-directory", "", "original working directory of the imported core")
@@ -427,6 +428,21 @@ func main() {
 	export := flag.Bool("export-config", false, "export standalone configuration from the stopped database")
 	flag.Parse()
 	syscall.Umask(0077)
+	if *checkTLS {
+		leaf, err := verifyPanelCertificate(*domain, *cert, *key)
+		if err != nil {
+			log.Fatal(err)
+		}
+		exact := 0
+		for _, name := range leaf.DNSNames {
+			if strings.EqualFold(name, *domain) {
+				exact = 1
+				break
+			}
+		}
+		fmt.Println(exact, leaf.NotAfter.Unix())
+		return
+	}
 	if *convert {
 		raw, err := readNative(flag.Args())
 		if err != nil {

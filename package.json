@@ -1,6 +1,6 @@
 {
   "name": "singui",
-  "version": "0.0.3-alpha",
+  "version": "0.0.4-alpha",
   "description": "",
   "scripts": {
     "build": "tsc --noEmit && vite build",
