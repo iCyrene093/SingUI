@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useId, useState, useEffect, useRef } from "react";
 import {
   Cpu,
@@ -11,7 +12,7 @@ import {
 } from "lucide-react";
 import { bytes, names, type State } from "./model";
 
-const palette = ["#3879ff", "#9162f9", "#16b89c", "#ff9f42", "#92a4c0"];
+const palette = ["#499cff", "#a688ff", "#29cbb0", "#ffa75c", "#91a5c2"];
 const sparks = [
   [
     4, 5, 9, 7, 6, 11, 12, 8, 8, 10, 18, 16, 10, 10, 7, 9, 8, 14, 17, 11, 12,
@@ -75,7 +76,7 @@ function Curve({
           <stop
             offset="0%"
             stopColor={color}
-            stopOpacity={small ? 0.26 : 0.2}
+            stopOpacity={small ? 0.29 : 0.25}
           />
           <stop offset="100%" stopColor={color} stopOpacity=".005" />
         </linearGradient>
@@ -97,7 +98,10 @@ export function Cards({ s }: { s: State }) {
   const m = s.Metric,
     users = s.Config.Users;
   const live = users.filter((u) => s.Usage[u.ID]?.Live).length,
-    connections = users.reduce((n, u) => n + (s.Usage[u.ID]?.Live || 0), 0);
+    connections = s.Config.Inbounds.reduce(
+      (n, u) => n + (s.Usage[u.ID]?.Live || 0),
+      0,
+    );
   const nums = [
     m.CPU,
     m.Total ? (100 * m.Memory) / m.Total : 0,
@@ -124,6 +128,7 @@ export function Cards({ s }: { s: State }) {
           <section
             key={i}
             className="card stat"
+            style={{ "--accent": color } as React.CSSProperties}
             title={
               i === 1 ? bytes(m.Memory) + " / " + bytes(m.Total) : undefined
             }
@@ -135,7 +140,7 @@ export function Cards({ s }: { s: State }) {
               >
                 <Icon size={19} />
               </span>
-              {["CPU 使用率", "内存使用率", "活跃连接", "在线用户"][i]}
+              {["CPU 使用率", "内存使用率", "活跃连接", "在线用户"].map(tr)[i]}
             </div>
             <div className="row between">
               <strong>
@@ -186,9 +191,15 @@ export function Trend({
     o.observe(ref.current!);
     return () => o.disconnect();
   }, []);
+  const [hidden, hide] = useState("");
   const data = s.Series,
-    point = data[hover ?? -1];
-  const max = Math.max(1, ...data.flatMap((p) => [p.Up, p.Down]));
+    point = data.length > 1 ? data[hover ?? -1] : undefined;
+  const max = Math.max(
+    1,
+    ...data.map((p) =>
+      Math.max(hidden === "Up" ? 0 : p.Up, hidden === "Down" ? 0 : p.Down),
+    ),
+  );
   const unit =
     max >= 1024 ** 3
       ? 1024 ** 3
@@ -211,31 +222,38 @@ export function Trend({
   return (
     <section className="card trend">
       <div className="row between">
-        <h2>网络流量</h2>
+        <h2>{tr("网络流量")}</h2>
         <div className="segments">
           {[1, 24, 168].map((h, i) => (
             <button
               key={h}
+              aria-pressed={h === hours}
               className={h === hours ? "selected" : ""}
               onClick={() => {
                 set(null);
                 setHours(h);
               }}
             >
-              {["1 小时", "24 小时", "7 天"][i]}
+              {["1 小时", "24 小时", "7 天"].map(tr)[i]}
             </button>
           ))}
         </div>
       </div>
       <div className="row speeds">
         {(["Down", "Up"] as const).map((k, i) => (
-          <div key={k} className="row">
+          <button
+            key={k}
+            className="row"
+            aria-pressed={hidden !== k}
+            title={hidden === k ? "显示曲线" : "隐藏曲线"}
+            onClick={() => hide(hidden === k ? "" : k)}
+          >
             <span style={{ color: palette[i], background: palette[i] + "16" }}>
               {i ? <ArrowUp /> : <ArrowDown />}
             </span>
-            {i ? "上传" : "下载"}
+            {tr(i ? "上传" : "下载")}
             <b>{bytes(s.Metric[k])}/s</b>
-          </div>
+          </button>
         ))}
       </div>
       <div
@@ -246,7 +264,7 @@ export function Trend({
           const b = e.currentTarget.getBoundingClientRect();
           const f = (e.clientX - b.left) / b.width;
           set(
-            f < 1 - frac
+            !frac || data.length < 2 || f < 1 - frac
               ? null
               : Math.min(
                   data.length - 1,
@@ -281,20 +299,23 @@ export function Trend({
               overflow: "visible",
             }}
           >
-            {(["Down", "Up"] as const).map((k, i) => (
-              <Curve
-                key={k}
-                ys={data.map((p) => 200 * (1 - p[k] / peak))}
-                color={palette[i]}
-                w={600}
-                h={200}
-              />
-            ))}
+            {(["Down", "Up"] as const).map(
+              (k, i) =>
+                k !== hidden && (
+                  <Curve
+                    key={k}
+                    ys={data.map((p) => 200 * (1 - p[k] / peak))}
+                    color={palette[i]}
+                    w={600}
+                    h={200}
+                  />
+                ),
+            )}
           </svg>
         ) : (
           <div className="waiting">
             <Activity size={18} />
-            正在采集流量数据
+            {tr("正在采集流量数据")}
           </div>
         )}
         {point && (
@@ -305,15 +326,18 @@ export function Trend({
                 (1 - frac + (frac * hover!) / (data.length - 1)) * 100 + "%",
             }}
           >
-            {[point.Down, point.Up].map((v, i) => (
-              <i
-                key={i}
-                style={{
-                  top: (1 - v / peak) * 100 + "%",
-                  background: palette[i],
-                }}
-              />
-            ))}
+            {[point.Down, point.Up].map(
+              (v, i) =>
+                hidden !== ["Down", "Up"][i] && (
+                  <i
+                    key={i}
+                    style={{
+                      top: (1 - v / peak) * 100 + "%",
+                      background: palette[i],
+                    }}
+                  />
+                ),
+            )}
             <div
               className="tip"
               style={
@@ -322,9 +346,9 @@ export function Trend({
             >
               {new Date(point.Time * 1000).toLocaleString("zh-CN")}
               <br />
-              下载　{bytes(point.Down)}/s
+              {tr("下载")}　{bytes(point.Down)}/s
               <br />
-              上传　{bytes(point.Up)}/s
+              {tr("上传")}　{bytes(point.Up)}/s
             </div>
           </div>
         )}
@@ -337,7 +361,7 @@ export function Distribution({ s }: { s: State }) {
     [hover, set] = useState(-1);
   const map: Record<string, number> = Object.create(null);
   s.Config.Inbounds.forEach((i) => {
-    const name = by === "协议" ? names[i.Type] : i.Name;
+    const name = by === "协议" ? tr(names[i.Type]) : i.Name;
     map[name] = (map[name] || 0) + s.Usage[i.ID].Used;
   });
   const all = Object.entries(map)
@@ -351,17 +375,17 @@ export function Distribution({ s }: { s: State }) {
   return (
     <section className="card distribution">
       <div className="row between">
-        <h2>流量分布</h2>
+        <h2>{tr("流量分布")}</h2>
         <label className="selectMini">
-          按{by}
+          {tr("按" + by)}
           <ChevronDown size={14} />
           <select
             aria-label="分布维度"
             value={by}
             onChange={(e) => setBy(e.target.value)}
           >
-            <option>协议</option>
-            <option>入站</option>
+            <option value="协议">{tr("协议")}</option>
+            <option value="入站">{tr("入站")}</option>
           </select>
         </label>
       </div>
@@ -384,17 +408,17 @@ export function Distribution({ s }: { s: State }) {
               from += size;
               return (
                 <circle
-                  key={key}
+                  key={i + key}
                   cx="80"
                   cy="80"
                   r="68"
                   fill="none"
                   transform="rotate(-90 80 80)"
                   pathLength="100"
-                  strokeWidth={hover === i ? 21 : 17}
+                  strokeWidth={hover === i ? 19 : 15}
                   stroke={palette[i]}
                   strokeDasharray={
-                    Math.max(size - (items.length === 1 ? 0 : 0.65), 0.08) +
+                    Math.max(size - (items.length === 1 ? 0 : 1.15), 0.08) +
                     " 100"
                   }
                   strokeDashoffset={-start}
@@ -405,19 +429,24 @@ export function Distribution({ s }: { s: State }) {
             })}
           </svg>
           <div>
-            <span>{items[hover]?.[0] || "总流量"}</span>
+            <span>{items[hover]?.[0] || tr("总流量")}</span>
             <strong>{bytes(items[hover]?.[1] ?? total)}</strong>
           </div>
         </div>
         <div className="legend" onPointerLeave={() => set(-1)}>
           {items.map(([key, v], i) => (
-            <div key={key} className="row" onPointerEnter={() => set(i)}>
+            <div
+              key={i + key}
+              className="row"
+              title={key + " · " + bytes(v)}
+              onPointerEnter={() => set(i)}
+            >
               <i style={{ background: palette[i] }} />
               <span>{key}</span>
               <b>{((v / total) * 100).toFixed(1)}%</b>
             </div>
           ))}
-          {!total && <small>暂无流量记录</small>}
+          {!total && <small>{tr("暂无流量记录")}</small>}
         </div>
       </div>
     </section>

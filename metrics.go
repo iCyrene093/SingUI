@@ -49,6 +49,7 @@ func (p *Panel) collect() {
 		u, d := m.up.Swap(0), m.down.Swap(0)
 		p.usage[id] += u + d
 		p.uploaded[id] += u
+		p.record(id, u, d, m.live.Load(), now.Unix())
 		if !inboundIDs[id] {
 			continue
 		}
@@ -69,6 +70,9 @@ func (p *Panel) tick() {
 	defer p.Unlock()
 	p.checkProcess()
 	p.collect()
+	if err := p.rollover(time.Now()); err != nil {
+		p.logs.WriteMessage(log.LevelError, err.Error())
+	}
 	if p.started != 0 && !maps.Equal(p.active, p.allowedSet()) {
 		for _, u := range p.cfg.Users {
 			if p.active[u.ID] && !u.allowed(p.usage[u.ID]) {
@@ -90,11 +94,16 @@ func (p *Panel) tick() {
 	p.sumDown += p.metric.Down
 	p.samples++
 	if p.samples >= 30 {
-		_, err := p.db.Exec("INSERT OR REPLACE INTO series VALUES (?,?,?)", p.metric.Time, p.sumUp/float64(p.samples), p.sumDown/float64(p.samples))
+		_, err := p.db.Exec("INSERT INTO series VALUES ($1,$2,$3) ON CONFLICT(t) DO UPDATE SET up=excluded.up,down=excluded.down", p.metric.Time, p.sumUp/float64(p.samples), p.sumDown/float64(p.samples))
 		if err != nil {
 			p.logs.WriteMessage(log.LevelError, err.Error())
 		}
-		p.db.Exec("DELETE FROM series WHERE t < ?", p.metric.Time-604800)
+		p.db.Exec("DELETE FROM series WHERE t < $1", p.metric.Time-604800)
+		s := p.sample()
+		if _, err := p.db.Exec("INSERT INTO samples VALUES($1,$2,$3,$4,$5) ON CONFLICT(t) DO NOTHING", s.Time, s.CPU, s.Memory, s.Connections, s.Users); err != nil {
+			p.logs.WriteMessage(log.LevelError, "保存系统指标失败")
+		}
+		p.db.Exec("DELETE FROM samples WHERE t < $1", s.Time-604800)
 		p.sumUp, p.sumDown, p.samples = 0, 0, 0
 	}
 	if p.samples%5 == 0 {
@@ -109,7 +118,7 @@ func (p *Panel) history(hours int64) []Point {
 		return demoHistory(now, hours)
 	}
 	start := now - hours*3600
-	rows, err := p.db.Query("SELECT MAX(t), AVG(up), AVG(down) FROM series WHERE t>? GROUP BY (t-?)/? ORDER BY MAX(t)", start, start, hours*60)
+	rows, err := p.db.Query("SELECT MAX(t), AVG(up), AVG(down) FROM series WHERE t>$1 GROUP BY (t-$2)/$3 ORDER BY MAX(t)", start, start, hours*60)
 	result := []Point{}
 	if err == nil {
 		defer rows.Close()
@@ -123,14 +132,29 @@ func (p *Panel) history(hours int64) []Point {
 	return append(result, Point{now, p.metric.Up, p.metric.Down})
 }
 func (p *Panel) status(hours int64) Object {
+	online := map[string]int{}
 	stats := map[string]Usage{}
 	for _, u := range p.cfg.Users {
+		m := p.meter(u.ID)
+		if p.demo && m.live.Load() > 0 && len(u.Inbounds) > 0 {
+			online[u.Inbounds[0]]++
+		} else {
+			m.mu.Lock()
+			for id := range m.pairs {
+				online[id]++
+			}
+			m.mu.Unlock()
+		}
 		stats[u.ID] = Usage{p.usage[u.ID], p.meter(u.ID).live.Load(), p.uploaded[u.ID]}
 	}
 	for _, i := range p.cfg.Inbounds {
 		stats[i.ID] = Usage{p.usage[i.ID], p.meter(i.ID).live.Load(), p.uploaded[i.ID]}
 	}
-	return Object{"Telegram": p.bot.public(), "CoreVersion": p.version, "LegacyCore": before(p.version, 14), "External": p.binary != "", "Usage": stats, "Metric": p.metric, "Series": p.history(hours), "Started": p.started, "Demo": p.demo, "Version": p.cfg.Version, "Admin": p.admin}
+	for _, tag := range p.cfg.outTags() {
+		id := "out:" + tag
+		stats[id] = Usage{p.usage[id], p.meter(id).live.Load(), p.uploaded[id]}
+	}
+	return Object{"Online": online, "LastSeen": p.ledger.Last, "Telegram": p.bot.public(), "CoreVersion": p.version, "LegacyCore": before(p.version, 14), "External": p.binary != "", "Usage": stats, "Metric": p.metric, "Series": p.history(hours), "Started": p.started, "Demo": p.demo, "Version": p.cfg.Version, "Admin": p.admin}
 }
 
 func (p *Panel) seed() {
@@ -187,7 +211,7 @@ func (p *Panel) simulate() {
 		n := int64(0)
 		if p.started != 0 && u.allowed(p.usage[u.ID]) && j%3 != 0 {
 			for _, i := range p.cfg.Inbounds {
-				if i.Enabled && u.Inbounds[0] == i.ID {
+				if i.Enabled && len(u.Inbounds) > 0 && u.Inbounds[0] == i.ID {
 					n = int64(21 + j%22)
 					p.meter(i.ID).live.Add(n)
 				}

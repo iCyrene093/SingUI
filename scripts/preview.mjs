@@ -40,6 +40,13 @@ try {
         return new Response(links[part]);
       }
       if (part === "inbound-defaults") return Response.json(defaults);
+      if (part === "health")
+        return Response.json({
+          Samples: [],
+          Platform: "linux / amd64",
+          CPUs: 4,
+        });
+      if (part === "activity") return Response.json({});
       if (part === "logs") return Response.json(logs);
       if (part === "config") return Response.json(config);
       state.Started = now() - ago;

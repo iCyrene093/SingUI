@@ -1,3 +1,5 @@
+import { tr } from "./i18n";
+import { ResetFields } from "./ResetFields";
 import {
   useState,
   useEffect,
@@ -55,6 +57,7 @@ type InboundDefaults = {
 };
 
 function InForm({
+  targets,
   i,
   change,
   first,
@@ -63,6 +66,7 @@ function InForm({
   portError,
   clearPortError,
 }: {
+  targets: string[];
   portError: string;
   clearPortError: () => void;
   i: Inbound;
@@ -96,9 +100,11 @@ function InForm({
       active = false;
     };
   }, [editing]);
-  const udp = ["hysteria2", "tuic"].includes(i.Type);
+  const forward = i.Type === "direct";
+  const udp =
+    (forward && i.Network === "udp") || ["hysteria2", "tuic"].includes(i.Type);
   const suggestion =
-    i.Type === "shadowsocks"
+    i.Type === "shadowsocks" || (forward && i.Network === "dual")
       ? defaults?.Dual
       : udp
         ? defaults?.UDP
@@ -132,9 +138,12 @@ function InForm({
     required = false,
   ) => (
     <label>
-      {name}
+      {tr(name)}
       <input
         required={required}
+        list={
+          k === "SNI" && i.Security === "reality" ? "handshakes" : undefined
+        }
         value={String(i[k])}
         onChange={(e) => {
           if (k === "Listen") clearPortError();
@@ -152,6 +161,8 @@ function InForm({
     change({
       ...i,
       Type: t,
+      Network: i.Network || "tcp",
+      Listen: t === "direct" && i.Listen === "::" ? "127.0.0.1" : i.Listen,
       Security:
         t === "vless"
           ? "reality"
@@ -167,11 +178,11 @@ function InForm({
     <div className="fields">
       {field("Name", "入站名称", "例如 VLESS-01", true)}
       <label>
-        协议
+        {tr("协议")}
         <select value={i.Type} onChange={(e) => protocol(e.target.value)}>
           {Object.entries(names).map(([k, v]) => (
             <option key={k} value={k}>
-              {v}
+              {tr(v)}
             </option>
           ))}
         </select>
@@ -179,7 +190,7 @@ function InForm({
       {field("Listen", "监听地址", "::", true)}
       <div className="portField">
         <label>
-          监听端口
+          {tr("监听端口")}
           <input
             name="Port"
             required
@@ -211,7 +222,7 @@ function InForm({
       </div>
       {stream && (
         <label>
-          传输方式
+          {tr("传输方式")}
           <select
             value={i.Transport}
             onChange={(e) =>
@@ -233,7 +244,7 @@ function InForm({
       )}
       {(stream || tlsRequired) && (
         <label>
-          安全设置
+          {tr("安全设置")}
           <select
             value={i.Security}
             onChange={(e) =>
@@ -248,7 +259,7 @@ function InForm({
       )}
       {i.Type === "shadowsocks" && (
         <label>
-          加密方式
+          {tr("加密方式")}
           <select
             value={i.Method}
             onChange={(e) => change({ ...i, Method: e.target.value })}
@@ -268,6 +279,11 @@ function InForm({
           "/",
           true,
         )}
+      <datalist id="handshakes">
+        {targets.map((name) => (
+          <option key={name} value={name} />
+        ))}
+      </datalist>
       {i.Security !== "none" &&
         field(
           "SNI",
@@ -277,7 +293,7 @@ function InForm({
         )}
       {i.Type === "vless" && i.Transport === "tcp" && i.Security !== "none" && (
         <label>
-          流控
+          {tr("流控")}
           <select
             value={i.Vision ? "vision" : "none"}
             onChange={(e) =>
@@ -313,10 +329,53 @@ function InForm({
           </div>
         </details>
       )}
-      {field("Host", "订阅节点地址", "继承服务器域名或 IP")}
-      {!editing && (
+      {forward ? (
+        <>
+          <label>
+            {tr("目标地址")}
+            <input
+              required
+              placeholder="域名或 IP"
+              value={i.Destination || ""}
+              onChange={(e) =>
+                change({ ...i, Destination: e.target.value.trim() })
+              }
+            />
+          </label>
+          <label>
+            {tr("目标端口")}
+            <input
+              type="number"
+              required
+              min="1"
+              max="65535"
+              value={i.DestinationPort || ""}
+              onChange={(e) =>
+                change({ ...i, DestinationPort: +e.target.value })
+              }
+            />
+          </label>
+          <label>
+            {tr("转发网络")}
+            <select
+              value={i.Network || "tcp"}
+              onChange={(e) => {
+                clearPortError();
+                change({ ...i, Network: e.target.value });
+              }}
+            >
+              <option value="tcp">TCP</option>
+              <option value="udp">UDP</option>
+              <option value="dual">TCP + UDP</option>
+            </select>
+          </label>
+        </>
+      ) : (
+        field("Host", "订阅节点地址", "继承服务器域名或 IP")
+      )}
+      {!forward && !editing && (
         <label>
-          首个用户名
+          {tr("首个用户名")}
           <input
             value={first}
             placeholder="可稍后添加"
@@ -325,7 +384,7 @@ function InForm({
         </label>
       )}
       <div className="row full between">
-        <span>启用入站</span>
+        <span>{tr("启用入站")}</span>
         <Toggle
           label="启用入站"
           on={i.Enabled}
@@ -333,7 +392,9 @@ function InForm({
         />
       </div>
       <small className="full hint">
-        没有有效用户时不开放端口。修改运行配置会重载内核，已有连接将断开。
+        {forward
+          ? "端口转发不验证用户，启用即监听。默认仅本机可访问，请确认监听范围并避免转发环路。流量遵循路由规则。"
+          : "没有有效用户时不开放端口。修改运行配置会重载内核，已有连接将断开。"}
       </small>
     </div>
   );
@@ -352,7 +413,7 @@ function UserForm({
   return (
     <div className="fields">
       <label className="full">
-        用户名
+        {tr("用户名")}
         <input
           required
           value={u.Name}
@@ -361,9 +422,9 @@ function UserForm({
         />
       </label>
       <div className="full stack">
-        <small>关联入站 · 可多选</small>
+        <small>{tr("关联入站 · 可多选")}</small>
         <div className="fields">
-          {c.Inbounds.map((i) => (
+          {c.Inbounds.filter((i) => i.Type !== "direct").map((i) => (
             <label className="row pillcheck" key={i.ID}>
               <input
                 type="checkbox"
@@ -383,7 +444,7 @@ function UserForm({
         </div>
       </div>
       <label>
-        流量配额 (GB)
+        {tr("流量配额 (GB)")}
         <input
           type="number"
           min="0"
@@ -395,13 +456,93 @@ function UserForm({
         />
       </label>
       <label>
-        到期日 (UTC)
+        {tr("到期日 (UTC)")}
         <input
           type="date"
           value={u.Expiry}
           onChange={(e) => change({ ...u, Expiry: e.target.value })}
         />
       </label>
+      <details className="full">
+        <summary>{tr("分组、重置周期与设备限制")}</summary>
+        <div className="fields extra">
+          <label>
+            {tr("备注")}
+            <input
+              value={u.Note || ""}
+              onChange={(e) => change({ ...u, Note: e.target.value })}
+            />
+          </label>
+          <label>
+            Telegram ID
+            <input
+              value={u.TelegramID || ""}
+              onChange={(e) => change({ ...u, TelegramID: e.target.value })}
+            />
+          </label>
+          <div className="full stack">
+            <ResetFields
+              user
+              value={u.Reset}
+              disabled={legacy}
+              change={(Reset) => change({ ...u, Reset })}
+            />
+          </div>
+          <label>
+            同时在线 IP 上限
+            <input
+              disabled={legacy}
+              type="number"
+              min="0"
+              max="1000"
+              value={u.MaxIPs || ""}
+              placeholder={tr("不限")}
+              onChange={(e) => change({ ...u, MaxIPs: +e.target.value })}
+            />
+          </label>
+          <label>
+            订阅设备上限
+            <input
+              type="number"
+              min="0"
+              max="1000"
+              value={u.MaxDevices || ""}
+              placeholder={tr("不限")}
+              onChange={(e) => change({ ...u, MaxDevices: +e.target.value })}
+            />
+          </label>
+          <small>
+            设备限制要求客户端发送
+            X-HWID，仅限制订阅下载。外置内核在上报连接后断开超限 IP。
+          </small>
+          {c.Groups?.map((g) => (
+            <label key={g} className="row pillcheck">
+              <input
+                type="checkbox"
+                checked={u.Groups?.includes(g) || false}
+                onChange={(e) =>
+                  change({
+                    ...u,
+                    Groups: e.target.checked
+                      ? [...(u.Groups || []), g]
+                      : u.Groups?.filter((a) => a !== g),
+                  })
+                }
+              />
+              {g}
+            </label>
+          ))}
+          <label className="full">
+            附加链接 · 原始链接和 Base64 格式
+            <textarea
+              value={u.Links?.join("\n") || ""}
+              onChange={(e) =>
+                change({ ...u, Links: e.target.value.split("\n") })
+              }
+            />
+          </label>
+        </div>
+      </details>
       <details className="full">
         <summary>连接凭据 · {u.UUID ? "已生成" : "保存时自动生成"}</summary>
         <div className="stack">
@@ -414,7 +555,7 @@ function UserForm({
             />
           </label>
           <label>
-            密码
+            {tr("密码")}
             <input
               minLength={8}
               value={u.Password}
@@ -433,7 +574,7 @@ function UserForm({
         </div>
       </details>
       <div className="row between full">
-        启用用户
+        {tr("启用用户")}
         <Toggle
           label="启用用户"
           on={u.Enabled}
@@ -458,12 +599,16 @@ function Share({ u, ui }: { u: User; ui: UI }) {
     c.BaseURL ? c.BaseURL.replace(/\/$/, "") + "/" : document.baseURI,
   ).href;
   useEffect(() => {
-    fetch(path + "?format=raw")
+    fetch(
+      s.Demo
+        ? path + "?format=raw"
+        : "./api/share?id=" + encodeURIComponent(u.ID) + "&format=raw",
+    )
       .then(async (r) => {
         if (r.ok) put((await r.text()).split("\n"));
       })
       .catch(() => ui.toast("获取分享链接失败"));
-  }, [u.Token]);
+  }, [u.Token, u.ID, s.Demo]);
   const value =
     format === "node"
       ? links[index]
@@ -479,55 +624,70 @@ function Share({ u, ui }: { u: User; ui: UI }) {
       ui.toast("请选中链接后手动复制");
     }
   };
-  if (!enabled.length || !["在线", "离线"].includes(available(u, s)))
+  if (
+    (!enabled.length && !u.Links?.length) ||
+    !["在线", "离线"].includes(available(u, s))
+  )
     return <Empty>订阅不可用，请检查用户状态与入站开关</Empty>;
   return (
     <div className="stack">
       <div className="segments">
-        {["", "clash", "raw", "base64", "node"].map((key, j) => (
+        {["", "singbox", "clash", "raw", "base64", "node"].map((key, j) => (
           <button
             type="button"
             key={key}
             className={key === format ? "selected" : ""}
             onClick={() => set(key)}
           >
-            {["sing-box", "Clash", "原始链接", "Base64", "单节点"][j]}
+            {["自动", "sing-box", "Clash", "原始链接", "Base64", "单节点"][j]}
           </button>
         ))}
       </div>
-      {format === "node" && (
+      {!!u.MaxDevices && <small>此订阅要求 X-HWID，请使用兼容的客户端。</small>}
+      {format === "node" && !links.length && (
+        <small>暂无可直接分享的节点</small>
+      )}
+      {format === "node" && !!links.length && (
         <select value={index} onChange={(e) => choose(+e.target.value)}>
-          {enabled.map((i, j) => (
+          {links.map((link, j) => (
             <option key={j} value={j}>
-              {i.Name}
+              {j + 1} · {link.split(":")[0]}
             </option>
           ))}
         </select>
       )}
       {value && (
         <>
-          <div className="qr">
-            <QRCodeSVG value={value} size={192} level="M" />
-          </div>
+          {new TextEncoder().encode(value).length <= 2200 ? (
+            <div className="qr">
+              <QRCodeSVG value={value} size={192} level="M" />
+            </div>
+          ) : (
+            <small>链接较长，请复制链接。</small>
+          )}
           <div className="row">
             <input
               readOnly
               className="grow"
-              aria-label="订阅链接"
+              aria-label={tr("订阅链接")}
               value={value}
               onFocus={(e) => e.target.select()}
             />
             <button type="button" className="btn primary" onClick={copy}>
               <Copy />
-              复制
+              {tr("复制")}
             </button>
           </div>
-          {!format && (
+          {!format && !s.Demo && enabled.length > 0 && (
             <button
               className="btn"
               type="button"
               onClick={async () => {
-                const r = await fetch(path);
+                const r = await fetch(
+                  "./api/share?id=" +
+                    encodeURIComponent(u.ID) +
+                    "&format=singbox",
+                );
                 if (r.ok) download("sing-box.json", await r.json());
                 else ui.toast("订阅不可用");
               }}
@@ -689,16 +849,20 @@ export function Dialogs({ ui, d }: { ui: UI; d: Dialog }) {
           await apply({
             ...c,
             Inbounds: update(c.Inbounds, i, ii === -1 ? undefined : ii),
-            Users: first.trim()
-              ? [...c.Users, { ...newUser(i.ID), Name: first.trim() }]
-              : c.Users,
+            Users:
+              i.Type !== "direct" && first.trim()
+                ? [...c.Users, { ...newUser(i.ID), Name: first.trim() }]
+                : c.Users,
           });
           break;
         case "user":
-          if (!u.Inbounds.length) throw Error("请至少选择一个入站");
           await apply({
             ...c,
-            Users: update(c.Users, u, uj === -1 ? undefined : uj),
+            Users: update(
+              c.Users,
+              { ...u, Links: u.Links?.map((v) => v.trim()).filter(Boolean) },
+              uj === -1 ? undefined : uj,
+            ),
           });
           break;
         case "rule":
@@ -730,7 +894,12 @@ export function Dialogs({ ui, d }: { ui: UI; d: Dialog }) {
           if (name === s.Admin) throw Error("新用户名与当前用户名相同");
           await action(
             "username",
-            { Username: s.Admin, Password: data.get("Password"), New: name },
+            {
+              Username: s.Admin,
+              Password: data.get("Password"),
+              New: name,
+              Code: data.get("Code") || "",
+            },
             "用户名已修改，请使用新用户名重新登录。",
           );
           break;
@@ -740,7 +909,12 @@ export function Dialogs({ ui, d }: { ui: UI; d: Dialog }) {
           if (data.New !== data.Repeat) throw Error("两次新密码不一致");
           await action(
             "password",
-            { Username: s.Admin, Password: data.Password, New: data.New },
+            {
+              Username: s.Admin,
+              Password: data.Password,
+              New: data.New,
+              Code: data.Code || "",
+            },
             "密码已更新",
           );
         }
@@ -759,6 +933,14 @@ export function Dialogs({ ui, d }: { ui: UI; d: Dialog }) {
       title = ii === -1 ? "新建入站" : "编辑入站";
       body = (
         <InForm
+          targets={[
+            ...new Set([
+              ...(c.Targets || []),
+              ...c.Inbounds.filter((a) => a.Security === "reality").map(
+                (a) => a.SNI,
+              ),
+            ]),
+          ]}
           i={i}
           change={changeIn}
           portError={portError}
@@ -804,7 +986,7 @@ export function Dialogs({ ui, d }: { ui: UI; d: Dialog }) {
             onClick={() => open({ kind: "user", item: newUser(i.ID) })}
           >
             <UserPlus />
-            添加用户
+            {tr("添加用户")}
           </button>
           <div className="picks">
             {c.Users.filter((v) => v.Inbounds.includes(i.ID)).map((v) => (
@@ -829,7 +1011,7 @@ export function Dialogs({ ui, d }: { ui: UI; d: Dialog }) {
       body = (
         <div className="stack">
           <label>
-            匹配方式
+            {tr("匹配方式")}
             <select
               value={r.Field}
               onChange={(e) =>
@@ -849,13 +1031,13 @@ export function Dialogs({ ui, d }: { ui: UI; d: Dialog }) {
           </label>
           {r.Field === "inbound" ? (
             <label>
-              入站
+              {tr("入站")}
               <select
                 required
                 value={r.Value}
                 onChange={(e) => changeRule({ ...r, Value: e.target.value })}
               >
-                <option value="">选择入站</option>
+                <option value="">{tr("选择入站")}</option>
                 {c.Inbounds.map((v) => (
                   <option key={v.ID} value={v.ID}>
                     {v.Name}
@@ -866,7 +1048,7 @@ export function Dialogs({ ui, d }: { ui: UI; d: Dialog }) {
           ) : (
             r.Field !== "ip_is_private" && (
               <label>
-                匹配内容
+                {tr("匹配内容")}
                 <input
                   required
                   value={r.Value}
@@ -881,7 +1063,7 @@ export function Dialogs({ ui, d }: { ui: UI; d: Dialog }) {
             )
           )}
           <label>
-            目标出站
+            {tr("目标出站")}
             <select
               value={r.Target}
               onChange={(e) => changeRule({ ...r, Target: e.target.value })}
@@ -937,7 +1119,7 @@ export function Dialogs({ ui, d }: { ui: UI; d: Dialog }) {
             当前用户名 · <b>{s.Admin}</b>
           </p>
           <label>
-            新用户名
+            {tr("新用户名")}
             <input
               name="New"
               autoComplete="off"
@@ -952,7 +1134,7 @@ export function Dialogs({ ui, d }: { ui: UI; d: Dialog }) {
             -，首位不能是符号。
           </small>
           <label>
-            当前密码
+            {tr("当前密码")}
             <input
               name="Password"
               type="password"
@@ -960,6 +1142,12 @@ export function Dialogs({ ui, d }: { ui: UI; d: Dialog }) {
               required
             />
           </label>
+          {s.TwoFactor && (
+            <label>
+              动态验证码
+              <input name="Code" autoComplete="one-time-code" required />
+            </label>
+          )}
           <p className="hint">修改后所有设备将退出登录，密码保持不变。</p>
         </div>
       );
@@ -968,6 +1156,12 @@ export function Dialogs({ ui, d }: { ui: UI; d: Dialog }) {
       title = "修改密码";
       body = (
         <div className="stack">
+          {s.TwoFactor && (
+            <label>
+              动态验证码
+              <input name="Code" autoComplete="one-time-code" required />
+            </label>
+          )}
           {["Password", "New", "Repeat"].map((k, j) => (
             <label key={k}>
               {["当前密码", "新密码", "确认新密码"][j]}
@@ -1001,11 +1195,11 @@ export function Dialogs({ ui, d }: { ui: UI; d: Dialog }) {
         onSubmit={submit}
       >
         <div className="row between modalhead">
-          <h2>{title}</h2>
+          <h2>{tr(title || "")}</h2>
           <button
             type="button"
             className="icon"
-            aria-label="关闭"
+            aria-label={tr("关闭")}
             onClick={() => open(null)}
           >
             <X size={19} />
@@ -1023,10 +1217,10 @@ export function Dialogs({ ui, d }: { ui: UI; d: Dialog }) {
           <div className="modalfoot">
             {s.Demo && <small>演示模式 · 仅临时保存</small>}
             <button type="button" className="btn" onClick={() => open(null)}>
-              取消
+              {tr("取消")}
             </button>
             <button className="btn primary" disabled={busy}>
-              {busy ? "处理中…" : save}
+              {busy ? "处理中…" : tr(save)}
             </button>
           </div>
         )}
@@ -1105,7 +1299,7 @@ function EndpointForm({
     placeholder = "",
   ) => (
     <label>
-      {name}
+      {tr(name)}
       <input
         type={type}
         required={required}
@@ -1157,7 +1351,7 @@ function EndpointForm({
         <div className="fields">
           {field("tag", "标识名称 · Tag", true, "text", "输入唯一标识")}
           <label>
-            类型
+            {tr("类型")}
             <select
               value={t}
               disabled={editing}
@@ -1189,9 +1383,43 @@ function EndpointForm({
               !["http", "socks"].includes(t),
               "password",
             )}
+          {!dns && !group && (
+            <label>
+              {tr("前置出站")}
+              <select
+                value={String(o.detour || "")}
+                onChange={(e) => data({ detour: e.target.value || undefined })}
+              >
+                <option value="">{tr("默认拨号")}</option>
+                {c.Outbounds.filter((a) => a.tag !== o.tag).map((a) => (
+                  <option key={a.tag}>{a.tag}</option>
+                ))}
+              </select>
+            </label>
+          )}
+          {t === "urltest" && (
+            <>
+              {field("url", "测速地址")}
+              {field("interval", "测试间隔", false, "text", "3m")}
+            </>
+          )}
+          {t === "selector" && Array.isArray(o.outbounds) && (
+            <label>
+              默认成员
+              <select
+                value={String(o.default || "")}
+                onChange={(e) => data({ default: e.target.value || undefined })}
+              >
+                <option value="">首个成员</option>
+                {o.outbounds.map((v) => (
+                  <option key={v}>{v}</option>
+                ))}
+              </select>
+            </label>
+          )}
           {group && (
             <div className="stack full">
-              <small>成员出站</small>
+              <small>{tr("成员出站")}</small>
               <div className="fields">
                 {["direct", ...c.Outbounds.map((a) => a.tag)]
                   .filter((tag) => tag !== o.tag)
@@ -1206,6 +1434,10 @@ function EndpointForm({
                           checked={selected.includes(x)}
                           onChange={(e) =>
                             data({
+                              default:
+                                !e.target.checked && o.default === x
+                                  ? undefined
+                                  : o.default,
                               outbounds: e.target.checked
                                 ? [...selected, x]
                                 : selected.filter((a) => a !== x),

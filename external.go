@@ -49,6 +49,7 @@ func binaryVersion(path string) (string, error) {
 
 // Config and the per-process RPC secret are supplied through stdin, never argv.
 type externalCore struct {
+	client           daemon.StartedServiceClient
 	binary           string
 	legacy           bool
 	data             []byte
@@ -189,12 +190,13 @@ func (x *externalCore) Close() error {
 }
 
 type connectionUsage struct {
-	u, i           *counter
+	leave          func()
+	u, i, o        *counter
 	sent, received int64
 }
 
 func (a *connectionUsage) charge(sent, received int64) {
-	for _, m := range []*counter{a.u, a.i} {
+	for _, m := range []*counter{a.u, a.i, a.o} {
 		if m != nil {
 			m.up.Add(max(0, sent-a.sent))
 			m.down.Add(max(0, received-a.received))
@@ -204,6 +206,12 @@ func (a *connectionUsage) charge(sent, received int64) {
 	a.received = max(a.received, received)
 }
 func (a *connectionUsage) live(delta int64) {
+	if a.o != nil {
+		a.o.live.Add(delta)
+	}
+	if delta < 0 && a.leave != nil {
+		a.leave()
+	}
 	if a.u != nil {
 		a.u.live.Add(delta)
 	}
@@ -214,6 +222,7 @@ func (a *connectionUsage) live(delta int64) {
 func (x *externalCore) subscribe(ctx context.Context, ready chan<- error) {
 	conn, err := grpc.NewClient("passthrough:///"+x.address,
 		grpc.WithNoProxy(), grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithUnaryInterceptor(daemon.NewClientAuthUnaryInterceptor(x.token)),
 		grpc.WithStreamInterceptor(daemon.NewClientAuthStreamInterceptor(x.token)),
 		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(32<<20)),
 		grpc.WithConnectParams(grpc.ConnectParams{Backoff: backoff.Config{BaseDelay: 50 * time.Millisecond, Multiplier: 1.5, Jitter: 0.1, MaxDelay: 500 * time.Millisecond}, MinConnectTimeout: time.Second}))
@@ -223,6 +232,7 @@ func (x *externalCore) subscribe(ctx context.Context, ready chan<- error) {
 	}
 	defer conn.Close()
 	client := daemon.NewStartedServiceClient(conn)
+	x.client = client
 	// The API listener starts after all configured inbound listeners.
 	stream, err := client.SubscribeConnections(ctx, &daemon.SubscribeConnectionsRequest{Interval: int64(500 * time.Millisecond)}, grpc.WaitForReady(true))
 	if err != nil {
@@ -253,9 +263,21 @@ func (x *externalCore) subscribe(ctx context.Context, ready chan<- error) {
 				if meta == nil || a != nil {
 					continue
 				}
-				a = &connectionUsage{u: x.tracker.users[meta.User], i: x.tracker.ins[meta.Inbound]}
+				a = &connectionUsage{u: x.tracker.users[meta.User], i: x.tracker.ins[meta.Inbound], o: x.tracker.outs[meta.Outbound]}
 				a.charge(meta.UplinkTotal, meta.DownlinkTotal)
 				if meta.ClosedAt == 0 {
+					if a.u != nil && a.i != nil {
+						var ok bool
+						a.leave, ok = a.u.join(meta.Source, x.tracker.limits[meta.User], meta.Inbound)
+						if !ok {
+							end, stop := context.WithTimeout(ctx, 2*time.Second)
+							_, e := client.CloseConnection(end, &daemon.CloseConnectionRequest{Id: event.Id})
+							stop()
+							if e != nil {
+								x.logs.WriteMessage(sb.LevelWarn, "超限连接关闭失败")
+							}
+						}
+					}
 					a.live(1)
 					usage[event.Id] = a
 				}

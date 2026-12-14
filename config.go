@@ -19,11 +19,18 @@ import (
 
 type Object = map[string]any
 type Inbound struct {
+	Destination, Network                                                                              string
+	DestinationPort                                                                                   int
 	ID, Name, Type, Listen, Host, Transport, Path, Security, SNI, Cert, Key, Private, ShortID, Method string
 	Port                                                                                              int
 	Enabled, Vision                                                                                   bool
 }
 type User struct {
+	Groups                                  []string
+	Reset                                   Schedule
+	Note, TelegramID                        string
+	MaxIPs, MaxDevices                      int
+	Links                                   []string
 	ID, Name, UUID, Password, Token, Expiry string
 	Inbounds                                []string
 	Enabled                                 bool
@@ -34,6 +41,13 @@ type Rule struct {
 	Enabled              bool
 }
 type Config struct {
+	Sources                           []Source
+	Reset                             Schedule
+	Targets                           []string
+	Groups                            []string
+	Hosts                             []Host
+	Subscription                      Subscription
+	RuleSets                          []Object
 	Native                            *NativeConfig `json:",omitempty"`
 	Version                           int
 	Name, Host, BaseURL, Level, Final string
@@ -84,6 +98,11 @@ func (c *Config) prepare() error {
 			}
 		}
 	}
+	for _, v := range c.Sources {
+		if !sourceURL(v.URL) || v.Name == "" {
+			return errors.New("订阅来源无效")
+		}
+	}
 	for _, o := range c.Outbounds {
 		tag, _ := o["tag"].(string)
 		if tag == "" || tag == "reject" || tags[tag] {
@@ -129,8 +148,17 @@ func (c *Config) prepare() error {
 			return fmt.Errorf("请检查入站名称、地址和端口是否有效且无重复 · %s", i.Name)
 		}
 		ids[i.ID], ports[i.Port], names[i.Name] = true, true, true
-		if !slices.Contains([]string{"vless", "vmess", "trojan", "shadowsocks", "anytls", "tuic", "hysteria2", "socks", "http", "mixed"}, i.Type) {
+		if !slices.Contains([]string{"vless", "vmess", "trojan", "shadowsocks", "anytls", "tuic", "hysteria2", "socks", "http", "mixed", "direct"}, i.Type) {
 			return errors.New("入站协议无效")
+		}
+		if i.Type == "direct" {
+			if !hostOK(i.Destination) || i.DestinationPort < 1 || i.DestinationPort > 65535 || !slices.Contains([]string{"tcp", "udp", "dual"}, i.Network) || i.Security != "none" {
+				return errors.New("请检查转发目标地址、端口和网络类型")
+			}
+			ip := net.ParseIP(i.Destination)
+			if i.Port == i.DestinationPort && (i.Listen == i.Destination || strings.EqualFold(i.Destination, "localhost") || ip.IsLoopback() || ip.IsUnspecified()) {
+				return errors.New("请避免将流量转发到当前监听端口")
+			}
 		}
 		if !slices.Contains([]string{"none", "tls", "reality"}, i.Security) {
 			return errors.New("安全类型无效")
@@ -163,14 +191,23 @@ func (c *Config) prepare() error {
 			return errors.New("该协议需要 TLS")
 		}
 	}
+	if err := c.validateExtras(); err != nil {
+		return err
+	}
 	names = map[string]bool{}
 	keys := map[string]bool{}
 	for j := range c.Users {
 		u := &c.Users[j]
-		if !validID.MatchString(u.ID) || ids[u.ID] || strings.TrimSpace(u.Name) == "" || names[u.Name] || u.Quota < 0 || len(u.Inbounds) == 0 {
+		if !validID.MatchString(u.ID) || ids[u.ID] || strings.TrimSpace(u.Name) == "" || names[u.Name] || u.Quota < 0 || u.Quota > 8e9 {
 			return errors.New("请检查用户名、配额与绑定入站，名称不可重复")
 		}
+		if u.Inbounds == nil {
+			u.Inbounds = []string{}
+		}
 		for _, id := range u.Inbounds {
+			if slices.ContainsFunc(c.Inbounds, func(i Inbound) bool { return i.ID == id && i.Type == "direct" }) {
+				return errors.New("端口转发不支持用户绑定，请先解绑用户")
+			}
 			if !hasInbound(c.Inbounds, id) {
 				return errors.New("用户绑定的入站不存在")
 			}
@@ -241,6 +278,13 @@ func (i Inbound) credentials(u User, server bool) Object {
 	return a
 }
 func (i Inbound) inbound(users []Object) Object {
+	if i.Type == "direct" {
+		a := Object{"type": "direct", "tag": i.ID, "listen": i.Listen, "listen_port": i.Port, "override_address": i.Destination, "override_port": i.DestinationPort}
+		if i.Network != "dual" {
+			a["network"] = i.Network
+		}
+		return a
+	}
 	a := Object{"type": i.Type, "tag": i.ID, "listen": i.Listen, "listen_port": i.Port, "users": users}
 	if i.Type == "shadowsocks" {
 		a["method"] = i.Method
@@ -298,7 +342,7 @@ func (c Config) render(usage map[string]int64) ([]byte, error) {
 			}
 		}
 		// Never open a passwordless listener when all accounts are suspended.
-		if len(users) > 0 {
+		if len(users) > 0 || i.Type == "direct" {
 			in = append(in, i.inbound(users))
 		}
 	}
@@ -306,7 +350,7 @@ func (c Config) render(usage map[string]int64) ([]byte, error) {
 		if !r.Enabled {
 			continue
 		}
-		if !slices.Contains([]string{"domain", "domain_suffix", "domain_keyword", "ip_cidr", "source_ip_cidr", "network", "inbound", "ip_is_private"}, r.Field) || r.Value == "" {
+		if !slices.Contains([]string{"domain", "domain_suffix", "domain_keyword", "ip_cidr", "source_ip_cidr", "rule_set", "protocol", "auth_user", "domain_regex", "network", "inbound", "ip_is_private"}, r.Field) || r.Value == "" {
 			return nil, errors.New("路由匹配项无效")
 		}
 		a := Object{r.Field: strings.Split(r.Value, ",")}
@@ -326,6 +370,9 @@ func (c Config) render(usage map[string]int64) ([]byte, error) {
 	}
 	out := append([]Object{{"type": "direct", "tag": "direct"}}, c.Outbounds...)
 	route := Object{"rules": rules, "final": c.Final}
+	if len(c.RuleSets) > 0 {
+		route["rule_set"] = c.RuleSets
+	}
 	if tag, ok := c.DNS["final"].(string); ok && tag != "" {
 		route["default_domain_resolver"] = tag
 	}

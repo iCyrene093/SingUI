@@ -1,7 +1,9 @@
+import { tr, english, switchLanguage } from "./i18n";
 import {
   StrictMode,
   useState,
   useEffect,
+  useLayoutEffect,
   useRef,
   useCallback,
   type FormEvent,
@@ -53,6 +55,7 @@ import { Cards, Trend, Distribution } from "./charts";
 import { Inbounds, Users, NetworkPage, Logs, System } from "./management";
 import { Dialogs } from "./dialogs";
 import "./style.css";
+import { Nodes, Health } from "./Nodes";
 import { pages } from "./model";
 const icons = [
   LayoutDashboard,
@@ -65,6 +68,8 @@ const icons = [
   Box,
   ScrollText,
   Settings,
+  Server,
+  Monitor,
 ];
 const slugs = [
   "overview",
@@ -77,6 +82,8 @@ const slugs = [
   "core",
   "logs",
   "settings",
+  "nodes",
+  "health",
 ];
 const getPage = () => Math.max(0, slugs.indexOf(location.hash.slice(1)));
 function Brand() {
@@ -89,12 +96,21 @@ function Brand() {
 }
 function Login({ refresh, notice }: { refresh: () => void; notice: string }) {
   const [error, set] = useState(""),
-    [waiting, wait] = useState(false);
+    [waiting, wait] = useState(false),
+    [otp, challenge] = useState(false);
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     wait(true);
     try {
-      await api("login", Object.fromEntries(new FormData(e.currentTarget)));
+      const res = await api<{ RequiresOTP?: boolean }>(
+        "login",
+        Object.fromEntries(new FormData(e.currentTarget)),
+      );
+      if (res.RequiresOTP) {
+        challenge(true);
+        set("");
+        return;
+      }
       refresh();
     } catch (err) {
       set((err as Error).message);
@@ -106,7 +122,12 @@ function Login({ refresh, notice }: { refresh: () => void; notice: string }) {
     <div className="login">
       <form className="card stack" onSubmit={submit}>
         <Brand />
-        <h2>登录管理面板</h2>
+        <div className="row between">
+          <h2>{tr("登录管理面板")}</h2>
+          <button type="button" className="link" onClick={switchLanguage}>
+            {english ? "中文" : "English"}
+          </button>
+        </div>
         {notice && (
           <div className="loginNotice" role="status">
             <CheckCircle2 size={18} />
@@ -114,7 +135,7 @@ function Login({ refresh, notice }: { refresh: () => void; notice: string }) {
           </div>
         )}
         <label>
-          用户名
+          {tr("用户名")}
           <input
             name="Username"
             autoComplete="username"
@@ -125,7 +146,7 @@ function Login({ refresh, notice }: { refresh: () => void; notice: string }) {
           />
         </label>
         <label>
-          密码
+          {tr("密码")}
           <input
             name="Password"
             type="password"
@@ -133,13 +154,24 @@ function Login({ refresh, notice }: { refresh: () => void; notice: string }) {
             required
           />
         </label>
+        {otp && (
+          <label>
+            {tr("动态验证码或恢复码")}
+            <input
+              autoFocus
+              name="Code"
+              required
+              autoComplete="one-time-code"
+            />
+          </label>
+        )}
         {error && (
           <span className="danger" role="alert">
             {error}
           </span>
         )}
         <button disabled={waiting} className="btn primary">
-          登录
+          {tr("登录")}
         </button>
       </form>
     </div>
@@ -150,7 +182,7 @@ function App() {
     [login, auth] = useState<string | null>(null),
     [page, navigate] = useState(getPage),
     [hours, setHours] = useState(24),
-    [dark, theme] = useState(localStorage.singtheme === "dark"),
+    [dark, theme] = useState(() => localStorage.singtheme !== "light"),
     [collapsed, fold] = useState(false),
     [mobile, drawer] = useState(false),
     [popup, pop] = useState(""),
@@ -237,12 +269,14 @@ function App() {
     }, 5000);
     return () => clearInterval(t);
   }, [load, login]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.documentElement.dataset.theme = dark ? "dark" : "light";
-    localStorage.singtheme = dark ? "dark" : "light";
+    document
+      .querySelector('meta[name="theme-color"]')
+      ?.setAttribute("content", dark ? "#0b0e14" : "#f5f7fb");
   }, [dark]);
   useEffect(() => {
-    document.title = pages[page] + " · SingUI";
+    document.title = tr(pages[page]) + " · SingUI";
   }, [page]);
   function go(name: string) {
     location.hash = slugs[pages.indexOf(name)];
@@ -354,20 +388,21 @@ function App() {
         <nav>
           {["工作空间", "网络配置", "系统管理"].map((name, j) => (
             <div key={j} className="group">
-              <small>{name}</small>
+              <small>{tr(name)}</small>
               {pages.map((p, i) => {
                 const Icon = icons[i];
                 return (
-                  (i < 4 ? 0 : i < 7 ? 1 : 2) === j && (
+                  (i < 4 || i === 10 || i === 11 ? 0 : i < 7 ? 1 : 2) === j && (
                     <a
                       href={"#" + slugs[i]}
                       key={p}
-                      title={p}
+                      title={tr(p)}
+                      aria-current={page === i ? "page" : undefined}
                       className={page === i ? "active" : ""}
                       onClick={() => drawer(false)}
                     >
                       <Icon size={19} />
-                      <span>{p}</span>
+                      <span>{tr(p)}</span>
                     </a>
                   )
                 );
@@ -378,7 +413,7 @@ function App() {
         <div className="sidefoot">
           <button
             className="core"
-            title="核心管理"
+            title={tr("核心管理")}
             onClick={() => go("核心管理")}
           >
             <div className="row">
@@ -414,7 +449,7 @@ function App() {
           </button>
           <small>
             SingUI v{panelVersion.replace("-alpha", "alpha")}{" "}
-            {s.Demo && <span>演示模式</span>}
+            {s.Demo && <span>{tr("演示模式")}</span>}
           </small>
         </div>
       </aside>
@@ -444,13 +479,17 @@ function App() {
             {popup === "server" && (
               <div className="dropdown left">
                 <b>{c.Host}</b>
+                <button onClick={() => go("节点管理")}>
+                  <Server />
+                  {tr("节点管理")}
+                </button>
                 <button onClick={() => go("核心管理")}>
                   <Monitor />
-                  查看内核
+                  {tr("查看内核")}
                 </button>
                 <button onClick={() => go("面板设置")}>
                   <Settings />
-                  服务器设置
+                  {tr("服务器设置")}
                 </button>
               </div>
             )}
@@ -458,13 +497,17 @@ function App() {
           <div className="spacer" />
           <button className="quick" onClick={() => open({ kind: "search" })}>
             <Search size={16} />
-            <span>快速搜索</span>
-            <kbd>⌘ K</kbd>
+            <span>{tr("快速搜索")}</span>
+            <kbd>{/Mac/.test(navigator.platform) ? "⌘" : "Ctrl"} K</kbd>
           </button>
           <button
             className="icon"
-            title="切换主题"
-            onClick={() => theme(!dark)}
+            title={tr("切换主题")}
+            aria-label={dark ? "切换到浅色模式" : "切换到暗色模式"}
+            onClick={() => {
+              localStorage.singtheme = dark ? "light" : "dark";
+              theme(!dark);
+            }}
           >
             {dark ? <Sun /> : <Moon />}
           </button>
@@ -494,9 +537,12 @@ function App() {
             </button>
             {popup === "admin" && (
               <div className="dropdown">
+                <button onClick={switchLanguage}>
+                  {english ? "简体中文" : "English"}
+                </button>
                 <button onClick={() => go("面板设置")}>
                   <Settings />
-                  面板设置
+                  {tr("面板设置")}
                 </button>
                 <a
                   href="https://sing-box.sagernet.org/zh/"
@@ -504,12 +550,12 @@ function App() {
                   rel="noreferrer"
                 >
                   <ArrowUpRight />
-                  sing-box 文档
+                  {tr("sing-box 文档")}
                 </a>
                 {!s.Demo && (
                   <button onClick={() => action("logout")}>
                     <LogOut />
-                    退出登录
+                    {tr("退出登录")}
                   </button>
                 )}
               </div>
@@ -525,22 +571,24 @@ function App() {
         <div className="content">
           {offline && <div className="warning">与面板连接中断，正在重试…</div>}
           <div className="title row">
-            <h1>{pages[page]}</h1>
+            <h1>{tr(pages[page])}</h1>
             {page === 0 && (
               <>
                 <span className={"status " + (s.Started ? "" : "stopped")}>
                   <i className={"dot " + (s.Started ? "" : "off")} />
-                  {s.Started ? "运行正常" : "已停止"}
+                  {tr(s.Started ? "运行正常" : "已停止")}
                 </span>
                 {s.Started > 0 && (
-                  <span className="uptime">已运行 {duration(s.Started)}</span>
+                  <span className="uptime">
+                    {tr("已运行")} {duration(s.Started)}
+                  </span>
                 )}
               </>
             )}
             <div className="spacer" />
             <button
-              title="刷新"
-              aria-label="刷新"
+              title={tr("刷新")}
+              aria-label={tr("刷新")}
               className="btn refresh"
               onClick={async () => {
                 spin(true);
@@ -567,7 +615,7 @@ function App() {
                     "添加 DNS",
                     "",
                     "清空日志",
-                  ][page]
+                  ].map(tr)[page]
                 }
               </button>
             )}
@@ -586,9 +634,13 @@ function App() {
           ) : page <= 3 ? (
             <Users ui={ui} sub={page === 3} key={page} />
           ) : page <= 6 ? (
-            <NetworkPage ui={ui} page={pages[page]} />
+            <NetworkPage ui={ui} page={tr(pages[page])} />
           ) : page === 8 ? (
             <Logs ui={ui} />
+          ) : page === 10 ? (
+            <Nodes ui={ui} />
+          ) : page === 11 ? (
+            <Health ui={ui} />
           ) : (
             <System ui={ui} key={page + "-" + c.Version} core={page === 7} />
           )}
@@ -612,3 +664,11 @@ createRoot(document.getElementById("root")!).render(
     <App />
   </StrictMode>,
 );
+
+if (
+  "serviceWorker" in navigator &&
+  window.isSecureContext &&
+  document.querySelector('link[rel="manifest"]')
+) {
+  navigator.serviceWorker.register("./sw.js", { scope: "./" }).catch(() => {});
+}

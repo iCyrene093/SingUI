@@ -1,4 +1,7 @@
 export type Inbound = {
+  Destination?: string;
+  DestinationPort?: number;
+  Network?: string;
   ID: string;
   Name: string;
   Type: string;
@@ -18,6 +21,13 @@ export type Inbound = {
   Vision: boolean;
 };
 export type User = {
+  Groups?: string[];
+  Links?: string[];
+  Note?: string;
+  TelegramID?: string;
+  MaxIPs?: number;
+  MaxDevices?: number;
+  Reset?: Schedule;
   ID: string;
   Name: string;
   UUID: string;
@@ -46,7 +56,31 @@ export type DNS = {
   final: string;
   [key: string]: unknown;
 };
+export type Host = {
+  Name: string;
+  Address: string;
+  SNI: string;
+  Port: number;
+  Enabled: boolean;
+  Group: string;
+  Inbound: string;
+};
+export type Schedule = {
+  Cycle: string;
+  At: string;
+  Zone: string;
+  Weekday: number;
+  Day: number;
+  Month: number;
+};
 export type Config = {
+  Sources?: { Name: string; URL: string; Tags: string[] }[];
+  Reset?: Schedule;
+  Targets?: string[];
+  Groups?: string[];
+  Hosts?: Host[];
+  Subscription?: { Title: string; URL: string; Mode: string; Interval: number };
+  RuleSets?: Record<string, unknown>[];
   Native?: { Inbounds: unknown[] | null; Rules: unknown[] | null };
   Version: number;
   Name: string;
@@ -62,7 +96,44 @@ export type Config = {
   Final: string;
 };
 export type Point = { Time: number; Up: number; Down: number };
+export type Grant = {
+  ID: string;
+  Name: string;
+  Scope: string;
+  Enabled: boolean;
+  Until: number;
+  Pin: string;
+};
+export type Remote = {
+  ID: string;
+  Name: string;
+  URL: string;
+  CA: string;
+  Certificate: string;
+  Pin?: string;
+  Enabled: boolean;
+  Token?: string;
+  Key?: string;
+};
+export type Channels = {
+  Discord: boolean;
+  Wechat: boolean;
+  Mail: boolean;
+  DiscordURL: string;
+  WechatURL: string;
+  Host: string;
+  Recipient: string;
+  Sender: string;
+  Password: string;
+  Version: number;
+};
 export type State = {
+  Channels?: Channels;
+  Nodes?: Remote[];
+  TwoFactor?: boolean;
+  Tokens?: Grant[];
+  Online?: Record<string, number>;
+  LastSeen?: Record<string, number>;
   Version: number;
   Admin: string;
   Config: Config;
@@ -94,6 +165,7 @@ export const names: Record<string, string> = {
   tuic: "TUIC",
   anytls: "AnyTLS",
   mixed: "Mixed",
+  direct: "端口转发",
   socks: "SOCKS",
   http: "HTTP",
 };
@@ -212,6 +284,10 @@ export type UI = {
   busy: boolean;
 };
 export const label: Record<string, string> = {
+  rule_set: "规则集",
+  auth_user: "认证用户名",
+  domain_regex: "域名正则",
+  protocol: "协议",
   domain_suffix: "域名后缀",
   domain: "完整域名",
   domain_keyword: "域名关键字",
@@ -234,4 +310,6 @@ export const pages = [
   "核心管理",
   "系统日志",
   "面板设置",
+  "节点管理",
+  "主机监控",
 ];

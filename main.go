@@ -34,6 +34,12 @@ var assets embed.FS
 var adminName = regexp.MustCompile(`^[\p{L}0-9][\p{L}0-9._-]{2,31}$`)
 
 type Panel struct {
+	relaunch chan struct{}
+	channels channels
+	sending  chan struct{}
+	nodes    []node
+	security
+	operations
 	tlsDefaults inboundDefaults
 	sync.Mutex
 	db                             *sql.DB
@@ -58,10 +64,20 @@ type Panel struct {
 	samples                        int
 }
 
-func (p *Panel) flush() error {
+func (p *Panel) flush() error { return p.writeLedger(nil) }
+func (p *Panel) writeLedger(config *Config) error {
 	data, _ := json.Marshal(p.usage)
 	up, _ := json.Marshal(p.uploaded)
-	_, err := p.db.Exec("INSERT OR REPLACE INTO kv VALUES('usage',?),('uploaded',?)", data, up)
+	ops, _ := json.Marshal(p.ledger)
+	if config != nil {
+		raw, err := json.Marshal(config)
+		if err != nil {
+			return err
+		}
+		_, err = p.db.Exec("INSERT INTO kv VALUES('usage',$1),('uploaded',$2),('ledger',$3),('config',$4)"+upsert, data, up, ops, raw)
+		return err
+	}
+	_, err := p.db.Exec("INSERT INTO kv VALUES('usage',$1),('uploaded',$2),('ledger',$3)"+upsert, data, up, ops)
 	return err
 }
 func initPanel(path string, demo bool) (*Panel, error) { return newPanel(path, demo, "", "", "") }
@@ -83,7 +99,7 @@ func newPanel(path string, demo bool, binary, prefix, domain string, seed ...str
 	if demo {
 		path = ":memory:"
 	}
-	db, err := sql.Open("sqlite3", path)
+	db, err := openStore(path, false)
 	if err != nil {
 		return nil, err
 	}
@@ -93,12 +109,8 @@ func newPanel(path string, demo bool, binary, prefix, domain string, seed ...str
 			db.Close()
 		}
 	}()
-	db.SetMaxOpenConns(1)
-	_, err = db.Exec("PRAGMA journal_mode=WAL;CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY,v BLOB);CREATE TABLE IF NOT EXISTS series(t INTEGER PRIMARY KEY,up REAL,down REAL)")
-	if err != nil {
-		return nil, err
-	}
 	p := &Panel{binary: binary, version: version, prefix: prefix, db: db, demo: demo, admin: "admin", sessions: map[string]time.Time{}, attempts: map[string][]time.Time{}, cfg: initial(), counts: map[string]*counter{}, usage: map[string]int64{}, uploaded: map[string]int64{}}
+	p.initLedger()
 	if domain != "" {
 		p.cfg.Host = domain
 	}
@@ -126,15 +138,15 @@ func newPanel(path string, demo bool, binary, prefix, domain string, seed ...str
 			}
 			p.hash, err = bcrypt.GenerateFromPassword([]byte(pass), 12)
 			if err == nil {
-				_, err = db.Exec("INSERT INTO kv VALUES('password',?)", p.hash)
+				_, err = db.Exec("INSERT INTO kv VALUES('password',$1)", p.hash)
 			}
 		}
 		if err != nil {
 			return nil, err
 		}
-		for k, dst := range map[string]any{"config": &p.cfg, "usage": &p.usage, "uploaded": &p.uploaded} {
+		for k, dst := range map[string]any{"config": &p.cfg, "ledger": &p.ledger, "channels": &p.channels, "nodes": &p.nodes, "tokens": &p.Tokens, "factor": &p.Factor, "usage": &p.usage, "uploaded": &p.uploaded} {
 			var raw []byte
-			err = db.QueryRow("SELECT v FROM kv WHERE k=?", k).Scan(&raw)
+			err = db.QueryRow("SELECT v FROM kv WHERE k=$1", k).Scan(&raw)
 			if err == sql.ErrNoRows {
 				if k == "config" && len(seed) > 0 && seed[0] != "" {
 					p.cfg, err = readSeed(seed[0])
@@ -154,6 +166,9 @@ func newPanel(path string, demo bool, binary, prefix, domain string, seed ...str
 		}
 	}
 	if err = p.cfg.prepare(); err != nil {
+		return nil, err
+	}
+	if err = p.rollover(time.Now()); err != nil {
 		return nil, err
 	}
 	if err = p.loadBot(); err != nil {
@@ -191,7 +206,10 @@ func decode(r *http.Request, dst any) error {
 	return d.Decode(dst)
 }
 func (p *Panel) account(w http.ResponseWriter, r *http.Request, action string) {
-	var data struct{ Username, Password, New string }
+	var data struct {
+		Username, Password, New, Code, Op string
+		Grant                             grant
+	}
 	if err := decode(r, &data); err != nil {
 		http.Error(w, "账号信息格式无效", 400)
 		return
@@ -224,7 +242,16 @@ func (p *Panel) account(w http.ResponseWriter, r *http.Request, action string) {
 		http.Error(w, "账号或密码不正确", 400)
 		return
 	}
+	if !p.secondFactor(w, action, data.Code) {
+		return
+	}
 	delete(p.attempts, ip)
+	if action == "token" {
+		if err := p.tokenChange(w, data.Grant, data.Op); err != nil {
+			http.Error(w, err.Error(), 400)
+		}
+		return
+	}
 	if action == "username" {
 		if !adminName.MatchString(data.New) {
 			http.Error(w, "用户名需为 3 至 32 个字符，以字母或数字开头，可包含点、下划线和短横线", 400)
@@ -234,7 +261,7 @@ func (p *Panel) account(w http.ResponseWriter, r *http.Request, action string) {
 			http.Error(w, "新用户名与当前用户名相同", 400)
 			return
 		}
-		if _, err := p.db.Exec("INSERT OR REPLACE INTO kv VALUES('username',?)", data.New); err != nil {
+		if _, err := p.db.Exec("INSERT INTO kv VALUES('username',$1)"+upsert, data.New); err != nil {
 			http.Error(w, "用户名保存失败，请稍后重试", 500)
 			return
 		}
@@ -252,7 +279,7 @@ func (p *Panel) account(w http.ResponseWriter, r *http.Request, action string) {
 		}
 		h, e := bcrypt.GenerateFromPassword([]byte(data.New), 12)
 		if e == nil {
-			_, e = p.db.Exec("UPDATE kv SET v=? WHERE k='password'", h)
+			_, e = p.db.Exec("UPDATE kv SET v=$1 WHERE k='password'", h)
 		}
 		if e != nil {
 			http.Error(w, e.Error(), 500)
@@ -287,6 +314,14 @@ func (p *Panel) api(w http.ResponseWriter, r *http.Request) {
 	p.Lock()
 	defer p.Unlock()
 	action := r.PathValue("action")
+	if action == "mcp" && r.Method == "POST" {
+		if r.Header.Get("Authorization") == "" || !p.authorized(r, action) {
+			http.Error(w, "Bearer token required", 401)
+			return
+		}
+		p.mcp(w, r)
+		return
+	}
 	if r.Method == "POST" && r.Header.Get("X-SingUI") != "1" {
 		http.Error(w, "非法请求", 403)
 		return
@@ -295,7 +330,7 @@ func (p *Panel) api(w http.ResponseWriter, r *http.Request) {
 		p.account(w, r, action)
 		return
 	}
-	if !p.auth(r) {
+	if !p.authorized(r, action) {
 		http.Error(w, "请先登录", 401)
 		return
 	}
@@ -305,10 +340,47 @@ func (p *Panel) api(w http.ResponseWriter, r *http.Request) {
 			hours = 24
 		}
 		switch action {
+		case "share":
+			p.writeSubscription(w, r, true)
+		case "defaults":
+			defaults := initial()
+			defaults.Version = p.cfg.Version
+			defaults.Name = p.cfg.Name
+			defaults.Host = p.cfg.Host
+			defaults.Running = p.cfg.Running
+			send(w, defaults)
+		case "schema":
+			send(w, apiSpec())
+		case "health":
+			send(w, p.health(hours))
+		case "summary":
+			send(w, p.summaryData(hours))
+		case "backup":
+			if p.demo {
+				http.Error(w, "演示模式无法导出数据库", 400)
+				return
+			}
+			if p.flush() != nil {
+				http.Error(w, "统计写入失败", 500)
+				return
+			}
+			snap, e := snapshotDB(p.db)
+			if e != nil {
+				http.Error(w, "备份失败", 500)
+				return
+			}
+			w.Header().Set("Content-Disposition", "attachment; filename=singui-backup.json")
+			send(w, snap)
 		case "state", "metrics":
 			s := p.status(hours)
 			if action == "state" {
 				s["Config"] = p.cfg
+				s["TwoFactor"] = p.Factor.Key != ""
+				if r.Header.Get("Authorization") == "" {
+					s["Channels"] = p.channels.public()
+					s["Nodes"] = p.nodeList()
+					s["Tokens"] = p.grants()
+				}
 			}
 			send(w, s)
 		case "inbound-defaults":
@@ -317,6 +389,8 @@ func (p *Panel) api(w http.ResponseWriter, r *http.Request) {
 				d.Domain = r.TLS.ServerName
 			}
 			send(w, d)
+		case "activity":
+			p.activity(w, r)
 		case "logs":
 			send(w, p.logs.read())
 		case "config":
@@ -337,6 +411,49 @@ func (p *Panel) api(w http.ResponseWriter, r *http.Request) {
 	}
 	var err error
 	switch action {
+	case "device", "clear-ips":
+		err = p.manageAccess(action, r)
+	case "balance":
+		err = p.balance(w, r)
+		if err == nil {
+			return
+		}
+	case "route-test", "import-native":
+		err = p.preview(w, r, action)
+		if err == nil {
+			return
+		}
+	case "source":
+		err = p.readSource(w, r)
+		if err == nil {
+			return
+		}
+	case "node":
+		err = p.manageNode(w, r)
+		if err == nil {
+			return
+		}
+	case "tgbackup":
+		err = p.telegramBackup(w, r)
+		if err == nil {
+			return
+		}
+	case "channels":
+		var v channels
+		if decode(r, &v) != nil {
+			err = errors.New("通知设置格式错误")
+		} else {
+			err = p.saveChannels(v)
+		}
+	case "channel-test":
+		c := p.channels
+		if p.demo || (!c.Mail && !c.Wechat && !c.Discord) {
+			err = errors.New("请先启用并保存通知渠道")
+		} else {
+			p.Unlock()
+			err = c.deliver("SingUI · 测试通知")
+			p.Lock()
+		}
 	case "telegram":
 		var config botSettings
 		if decode(r, &config) != nil {
@@ -348,14 +465,14 @@ func (p *Panel) api(w http.ResponseWriter, r *http.Request) {
 		if p.bot.out == nil {
 			err = errors.New("请先启用机器人")
 		} else {
-			p.notify("测试通知\n" + p.summary())
+			p.sendBot("测试通知\n" + p.summary())
 		}
 	case "logout":
 		if c, e := r.Cookie("singui"); e == nil {
 			delete(p.sessions, c.Value)
 		}
 		p.expireCookie(w, r)
-	case "password", "username":
+	case "password", "username", "enroll", "enable-otp", "disable-otp", "token":
 		p.account(w, r, action)
 		return
 	case "apply":
@@ -386,6 +503,25 @@ func (p *Panel) api(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+	case "running":
+		var f struct{ Running *bool }
+		if decode(r, &f) != nil || f.Running == nil {
+			err = errors.New("请指定运行状态")
+		} else {
+			c := p.cfg
+			c.Running = *f.Running
+			c.Version++
+			err = p.apply(c)
+		}
+	case "restart-panel":
+		if p.demo || p.relaunch == nil {
+			err = errors.New("当前运行模式不能重启面板")
+		} else if err = p.flush(); err == nil {
+			select {
+			case p.relaunch <- struct{}{}:
+			default:
+			}
+		}
 	case "restart":
 		c := p.cfg
 		c.Running = true
@@ -399,26 +535,7 @@ func (p *Panel) api(w http.ResponseWriter, r *http.Request) {
 		p.logs.lines = nil
 		p.logs.Unlock()
 	case "reset":
-		var input struct{ ID string }
-		if err = decode(r, &input); err == nil {
-			m := p.counts[input.ID]
-			if m == nil {
-				http.Error(w, "未知用户或入站", 400)
-				return
-			}
-			up := m.up.Swap(0)
-			oldUp := p.uploaded[input.ID] + up
-			p.uploaded[input.ID] = 0
-			old := p.usage[input.ID] + up + m.down.Swap(0)
-			p.usage[input.ID] = 0
-			err = p.flush()
-			if err != nil {
-				p.uploaded[input.ID] = oldUp
-				p.usage[input.ID] = old
-			} else {
-				p.logs.WriteMessage(sb.LevelInfo, "已重置流量统计")
-			}
-		}
+		err = p.resetUsage(r)
 	default:
 		http.NotFound(w, r)
 		return
@@ -436,6 +553,7 @@ func (p *Panel) api(w http.ResponseWriter, r *http.Request) {
 func (p *Panel) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/{action}", p.api)
+	mux.HandleFunc("GET /ws", p.stream)
 	mux.HandleFunc("GET /ready", func(w http.ResponseWriter, r *http.Request) {
 		p.Lock()
 		defer p.Unlock()
@@ -446,6 +564,7 @@ func (p *Panel) handler() http.Handler {
 		fmt.Fprintln(w, "ready")
 	})
 	mux.HandleFunc("GET /sub/{token}", p.sub)
+	mux.HandleFunc("GET /sub/{token}/hwid-status", p.sub)
 	dir, _ := fs.Sub(assets, "dist")
 	mux.Handle("/", http.FileServerFS(dir))
 	var routed http.Handler = mux
@@ -472,7 +591,7 @@ func (p *Panel) handler() http.Handler {
 }
 func main() {
 	addr := flag.String("listen", "127.0.0.1:3000", "HTTP listen address")
-	path := flag.String("db", "singui.db", "SQLite database path")
+	path := flag.String("db", "singui.db", "SQLite database path or env:postgres")
 	demo := flag.Bool("demo", false, "isolated simulation; no authentication, listeners or persistent data")
 	binary := flag.String("core", "", "official sing-box executable")
 	prefix := flag.String("base-path", "", "panel path, e.g. /private")
@@ -485,8 +604,22 @@ func main() {
 	seed := flag.String("seed", "", "initial configuration, used only when the database has no configuration")
 	check := flag.Bool("check-core", false, "validate a core and optional initial configuration without starting services")
 	export := flag.Bool("export-config", false, "export standalone configuration from the stopped database")
+	backup := flag.String("backup", "", "export database to a new file")
+	restore := flag.String("restore", "", "import backup into an empty database")
 	flag.Parse()
 	syscall.Umask(0077)
+	if *backup != "" || *restore != "" {
+		file := *backup
+		if file == "" {
+			file = *restore
+		} else if *restore != "" {
+			log.Fatal("请只选择一项操作")
+		}
+		if err := transferDB(*path, file, *backup != ""); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if *checkTLS {
 		leaf, err := verifyPanelCertificate(*domain, *cert, *key)
 		if err != nil {
@@ -550,7 +683,7 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		server.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: get}
+		server.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: get, ClientAuth: tls.RequestClientCert}
 	}
 	listener, err := net.Listen("tcp", *addr)
 	if err != nil {
@@ -574,6 +707,7 @@ func main() {
 	p.Lock()
 	p.startBot()
 	p.Unlock()
+	p.relaunch = make(chan struct{}, 1)
 	server.Handler = p.handler()
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
@@ -590,9 +724,13 @@ func main() {
 			cancel()
 		}
 	}()
+	restart := false
 	ticker := time.NewTicker(2 * time.Second)
 	for {
 		select {
+		case <-p.relaunch:
+			restart = true
+			cancel()
 		case <-ticker.C:
 			p.tick()
 		case <-ctx.Done():
@@ -610,6 +748,9 @@ func main() {
 			}
 			p.db.Close()
 			p.Unlock()
+			if restart {
+				log.Fatal(syscall.Exec("/proc/self/exe", os.Args, os.Environ()))
+			}
 			return
 		}
 	}

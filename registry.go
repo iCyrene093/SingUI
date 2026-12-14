@@ -48,6 +48,7 @@ func coreContext() context.Context {
 	tuic.RegisterOutbound(o)
 	hysteria2.RegisterInbound(i)
 	hysteria2.RegisterOutbound(o)
+	direct.RegisterInbound(i)
 	direct.RegisterOutbound(o)
 	group.RegisterSelector(o)
 	group.RegisterURLTest(o)

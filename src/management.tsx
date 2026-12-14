@@ -1,3 +1,15 @@
+import { tr } from "./i18n";
+import {
+  ActivityView,
+  UserTools,
+  SubscriptionTools,
+  InboundTools,
+} from "./Clients";
+import { Activity } from "lucide-react";
+import { ResetFields } from "./ResetFields";
+import { Balances, RuleTools, OutTools, ImportCore } from "./NetworkTools";
+import { Notifications } from "./Notifications";
+import { Access } from "./Access";
 import { Telegram } from "./Telegram";
 import { useState, useEffect, type ReactNode } from "react";
 import {
@@ -144,37 +156,40 @@ export function Inbounds({ ui, home = false }: { ui: UI; home?: boolean }) {
     const users = c.Users.map((u) => ({
       ...u,
       Inbounds: u.Inbounds.filter((id) => id !== i.ID),
-    })).filter((u) => u.Inbounds.length);
+    }));
     open({
       kind: "confirm",
       title: "删除 " + i.Name + "？",
-      message:
-        "将解除关联，并删除仅绑定此入站的 " +
-        (c.Users.length - users.length) +
-        " 个用户。此操作无法撤销。",
+      message: "关联用户将保留，关联的订阅主机会移除。此操作无法撤销。",
       run: () =>
         apply({
           ...c,
           Users: users,
+          Hosts: c.Hosts?.filter((h) => h.Inbound !== i.ID),
           Inbounds: c.Inbounds.filter((v) => v.ID !== i.ID),
         }),
     });
   }
   return (
     <section className="card tablecard">
+      {!home && <InboundTools ui={ui} rows={rows} />}
       {home ? (
         <div className="row between tablehead">
-          <h2>入站列表</h2>
+          <h2>{tr("入站列表")}</h2>
           <button className="link" onClick={() => go("入站管理")}>
-            查看全部
+            {tr("查看全部")}
             <ArrowRight size={15} />
           </button>
         </div>
       ) : (
         <div className="row tools">
-          <SearchBox value={q} set={set} placeholder="搜索名称、协议或端口" />
+          <SearchBox
+            value={q}
+            set={set}
+            placeholder={tr("搜索名称、协议或端口")}
+          />
           <select value={filter} onChange={(e) => by(e.target.value)}>
-            <option value="">全部协议</option>
+            <option value="">{tr("全部协议")}</option>
             {Object.entries(names).map(([k, v]) => (
               <option key={k} value={k}>
                 {v}
@@ -197,7 +212,7 @@ export function Inbounds({ ui, home = false }: { ui: UI; home?: boolean }) {
                 "启用",
                 "操作",
               ].map((k) => (
-                <th key={k}>{k}</th>
+                <th key={k}>{tr(k)}</th>
               ))}
             </tr>
           </thead>
@@ -214,23 +229,37 @@ export function Inbounds({ ui, home = false }: { ui: UI; home?: boolean }) {
                     </button>
                   </td>
                   <td>
-                    <span className={"badge " + i.Type}>{names[i.Type]}</span>
+                    <span className={"badge " + i.Type}>
+                      {tr(names[i.Type])}
+                    </span>
                   </td>
-                  <td>{i.Port}</td>
                   <td>
-                    <button
-                      onClick={() => open({ kind: "members", item: i })}
-                      className="row usercount"
-                    >
-                      <i
-                        className={
-                          "dot " +
-                          (users.some((u) => s.Usage[u.ID].Live) ? "" : "off")
-                        }
-                      />
-                      {users.filter((u) => s.Usage[u.ID].Live).length}
-                      <span>/ {users.length}</span>
-                    </button>
+                    {i.Port}
+                    {i.Type === "direct" && (
+                      <small className="meta">
+                        {i.Network === "dual"
+                          ? "TCP + UDP"
+                          : i.Network?.toUpperCase()}
+                      </small>
+                    )}
+                  </td>
+                  <td>
+                    {i.Type === "direct" ? (
+                      <span title={i.Destination + ":" + i.DestinationPort}>
+                        → {i.Destination}:{i.DestinationPort}
+                      </span>
+                    ) : (
+                      <button
+                        onClick={() => open({ kind: "members", item: i })}
+                        className="row usercount"
+                      >
+                        <i
+                          className={"dot " + (s.Online?.[i.ID] ? "" : "off")}
+                        />
+                        {s.Online?.[i.ID] || 0}
+                        <span>/ {users.length}</span>
+                      </button>
+                    )}
                   </td>
                   <td
                     title={
@@ -252,12 +281,12 @@ export function Inbounds({ ui, home = false }: { ui: UI; home?: boolean }) {
                   <td>
                     <div className="row operations">
                       {!home && (
-                        <button title="编辑" onClick={edit}>
+                        <button title={tr("编辑")} onClick={edit}>
                           <PencilLine size={16} />
                         </button>
                       )}
                       <button
-                        title="更多操作"
+                        title={tr("更多操作")}
                         aria-label={i.Name + " 更多操作"}
                         onClick={(e) => {
                           e.stopPropagation();
@@ -292,18 +321,22 @@ export function Inbounds({ ui, home = false }: { ui: UI; home?: boolean }) {
             <div key={i.ID}>
               <button onClick={() => open({ kind: "in", item: i })}>
                 <PencilLine />
-                编辑入站
+                {tr("编辑入站")}
               </button>
-              <button
-                onClick={() => open({ kind: "user", item: newUser(i.ID) })}
-              >
-                <UserPlus />
-                添加用户
-              </button>
-              <button onClick={() => open({ kind: "members", item: i })}>
-                <UsersRound />
-                管理用户
-              </button>
+              {i.Type !== "direct" && (
+                <>
+                  <button
+                    onClick={() => open({ kind: "user", item: newUser(i.ID) })}
+                  >
+                    <UserPlus />
+                    {tr("添加用户")}
+                  </button>
+                  <button onClick={() => open({ kind: "members", item: i })}>
+                    <UsersRound />
+                    {tr("管理用户")}
+                  </button>
+                </>
+              )}
               <button
                 onClick={() =>
                   open({
@@ -320,15 +353,15 @@ export function Inbounds({ ui, home = false }: { ui: UI; home?: boolean }) {
                 }
               >
                 <Copy />
-                复制入站
+                {tr("复制入站")}
               </button>
               <button onClick={() => reset(ui, i)}>
                 <RotateCcw />
-                重置流量
+                {tr("重置流量")}
               </button>
               <button className="danger" onClick={() => remove(i)}>
                 <Trash2 />
-                删除入站
+                {tr("删除入站")}
               </button>
             </div>
           ))}
@@ -350,24 +383,51 @@ export function Users({ ui, sub }: { ui: UI; sub: boolean }) {
   const [q, set] = useState(""),
     [filter, by] = useState("");
   const [page, turn] = useState(0),
-    [status, choose] = useState("");
+    [status, choose] = useState(""),
+    [group, setGroup] = useState(""),
+    [picked, pick] = useState<string[]>([]),
+    [active, select] = useState("");
+  const selected = (id: string) => picked.includes(id);
   const rows = c.Users.filter(
     (u) =>
-      matches(q, u.Name, u.UUID) &&
+      matches(q, u.Name, u.UUID, u.Note, u.TelegramID, u.Token) &&
+      (!group || u.Groups?.includes(group)) &&
       (!filter || u.Inbounds.includes(filter)) &&
-      (!status || available(u, s) === status),
+      (!status ||
+        (status === "未绑定"
+          ? !u.Inbounds.length
+          : available(u, s) === status)),
   );
   const count = Math.ceil(rows.length / 12),
     current = Math.max(0, Math.min(page, count - 1));
-  useEffect(() => turn(0), [q, filter, status]);
+  useEffect(() => {
+    turn(0);
+    pick([]);
+  }, [q, filter, status, group]);
   const update = (u: User) =>
     apply({ ...c, Users: c.Users.map((v) => (v.ID === u.ID ? u : v)) });
   return (
     <section className="card tablecard">
       <div className="row tools">
-        <SearchBox value={q} set={set} placeholder="搜索用户名或 UUID" />
+        <SearchBox
+          value={q}
+          set={set}
+          placeholder="用户名、UUID、备注、TG ID"
+        />
+        {c.Groups?.length ? (
+          <select
+            aria-label="分组筛选"
+            value={group}
+            onChange={(e) => setGroup(e.target.value)}
+          >
+            <option value="">{tr("全部分组")}</option>
+            {c.Groups.map((g) => (
+              <option key={g}>{g}</option>
+            ))}
+          </select>
+        ) : null}
         <select value={filter} onChange={(e) => by(e.target.value)}>
-          <option value="">全部入站</option>
+          <option value="">{tr("全部入站")}</option>
           {c.Inbounds.map((i) => (
             <option key={i.ID} value={i.ID}>
               {i.Name}
@@ -375,28 +435,57 @@ export function Users({ ui, sub }: { ui: UI; sub: boolean }) {
           ))}
         </select>
         <select
-          aria-label="用户状态"
-          value={status}
+          aria-label={tr("用户状态")}
+          value={tr(status)}
           onChange={(e) => choose(e.target.value)}
         >
-          <option value="">全部状态</option>
-          {["在线", "离线", "已停用", "已过期", "已超额"].map((v) => (
+          <option value="">{tr("全部状态")}</option>
+          {["在线", "离线", "已停用", "已过期", "已超额", "未绑定"].map((v) => (
             <option key={v}>{v}</option>
           ))}
         </select>
         <small>共 {rows.length} 人</small>
       </div>
+      {sub ? (
+        <SubscriptionTools ui={ui} key={c.Version} />
+      ) : (
+        <UserTools
+          ui={ui}
+          rows={rows.filter((u) => selected(u.ID))}
+          key={c.Version}
+        />
+      )}
+      {active && c.Users.some((u) => u.ID === active) && (
+        <ActivityView
+          ui={ui}
+          u={c.Users.find((u) => u.ID === active)!}
+          close={() => select("")}
+          key={active}
+        />
+      )}
       <div className="scroll">
         <table>
           <thead>
             <tr>
-              <th>用户名</th>
-              <th>关联入站</th>
-              <th>状态</th>
-              <th>流量 / 配额</th>
-              <th>到期时间</th>
-              {!sub && <th>启用</th>}
-              <th>操作</th>
+              {!sub && (
+                <th className="checkcol">
+                  <input
+                    type="checkbox"
+                    aria-label="全选筛选结果"
+                    checked={!!rows.length && rows.every((u) => selected(u.ID))}
+                    onChange={(e) =>
+                      pick(e.target.checked ? rows.map((u) => u.ID) : [])
+                    }
+                  />
+                </th>
+              )}
+              <th>{tr("用户名")}</th>
+              <th>{tr("关联入站")}</th>
+              <th>{tr("状态")}</th>
+              <th>{tr("流量 / 配额")}</th>
+              <th>{tr("到期时间")}</th>
+              {!sub && <th>{tr("启用")}</th>}
+              <th>{tr("操作")}</th>
             </tr>
           </thead>
           <tbody>
@@ -404,6 +493,22 @@ export function Users({ ui, sub }: { ui: UI; sub: boolean }) {
               const status = available(u, s);
               return (
                 <tr key={u.ID}>
+                  {!sub && (
+                    <td className="checkcol">
+                      <input
+                        type="checkbox"
+                        aria-label={"选择 " + u.Name}
+                        checked={selected(u.ID)}
+                        onChange={(e) =>
+                          pick(
+                            e.target.checked
+                              ? [...picked, u.ID]
+                              : picked.filter((id) => id !== u.ID),
+                          )
+                        }
+                      />
+                    </td>
+                  )}
                   <td>
                     <button
                       className="name"
@@ -413,6 +518,9 @@ export function Users({ ui, sub }: { ui: UI; sub: boolean }) {
                     >
                       {u.Name}
                     </button>
+                    <small className="meta">
+                      {u.Groups?.join(" · ") || u.Note}
+                    </small>
                   </td>
                   <td>
                     {c.Inbounds.filter((i) => u.Inbounds.includes(i.ID))
@@ -430,7 +538,7 @@ export function Users({ ui, sub }: { ui: UI; sub: boolean }) {
                             : "warn")
                       }
                     >
-                      {status}
+                      {tr(status)}
                     </span>
                   </td>
                   <td
@@ -442,9 +550,9 @@ export function Users({ ui, sub }: { ui: UI; sub: boolean }) {
                     }
                   >
                     {bytes(s.Usage[u.ID].Used, 1)}{" "}
-                    <small>/ {u.Quota ? u.Quota + " GB" : "不限"}</small>
+                    <small>/ {u.Quota ? u.Quota + " GB" : tr("不限")}</small>
                   </td>
-                  <td>{u.Expiry || "长期有效"}</td>
+                  <td>{u.Expiry || tr("长期有效")}</td>
                   {!sub && (
                     <td>
                       <Toggle
@@ -457,7 +565,7 @@ export function Users({ ui, sub }: { ui: UI; sub: boolean }) {
                   <td>
                     <div className="row operations">
                       <button
-                        title="订阅与分享"
+                        title={tr("订阅与分享")}
                         onClick={() => open({ kind: "share", item: u })}
                       >
                         <QrCode />
@@ -481,16 +589,25 @@ export function Users({ ui, sub }: { ui: UI; sub: boolean }) {
                       ) : (
                         <>
                           <button
-                            title="编辑"
+                            title={tr("编辑")}
                             onClick={() => open({ kind: "user", item: u })}
                           >
                             <PencilLine />
                           </button>
-                          <button title="重置流量" onClick={() => reset(ui, u)}>
+                          <button
+                            title={tr("活动与设备")}
+                            onClick={() => select(active === u.ID ? "" : u.ID)}
+                          >
+                            <Activity />
+                          </button>
+                          <button
+                            title={tr("重置流量")}
+                            onClick={() => reset(ui, u)}
+                          >
                             <RotateCcw />
                           </button>
                           <button
-                            title="删除"
+                            title={tr("删除")}
                             onClick={() =>
                               open({
                                 kind: "confirm",
@@ -526,7 +643,7 @@ export function Users({ ui, sub }: { ui: UI; sub: boolean }) {
             disabled={!current}
             onClick={() => turn(current - 1)}
           >
-            上一页
+            {tr("上一页")}
           </button>
           <small>
             {current + 1} / {count}
@@ -536,7 +653,7 @@ export function Users({ ui, sub }: { ui: UI; sub: boolean }) {
             disabled={current + 1 >= count}
             onClick={() => turn(current + 1)}
           >
-            下一页
+            {tr("下一页")}
           </button>
         </div>
       )}
@@ -576,7 +693,7 @@ export function NetworkPage({ ui, page }: { ui: UI; page: string }) {
   return (
     <section className="card tablecard">
       <div className="row tools">
-        <h2>{rules ? "匹配顺序" : dns ? "DNS 服务器" : "出站列表"}</h2>
+        <h2>{tr(rules ? "匹配顺序" : dns ? "DNS 服务器" : "出站列表")}</h2>
         <div className="spacer" />
         {rules ? (
           <small>按顺序匹配，首条命中生效</small>
@@ -600,6 +717,16 @@ export function NetworkPage({ ui, page }: { ui: UI; page: string }) {
           </>
         )}
       </div>
+      {rules ? (
+        <RuleTools ui={ui} key={c.Version} />
+      ) : (
+        !dns && (
+          <>
+            <Balances ui={ui} key={c.Version + "b"} />
+            <OutTools ui={ui} key={c.Version} />
+          </>
+        )
+      )}
       {rules
         ? c.Rules.map((r, j) => (
             <div className="listrow" key={j}>
@@ -638,12 +765,12 @@ export function NetworkPage({ ui, page }: { ui: UI; page: string }) {
                   <ArrowDown />
                 </button>
                 <button
-                  title="编辑"
+                  title={tr("编辑")}
                   onClick={() => open({ kind, item: r, index: j })}
                 >
                   <PencilLine />
                 </button>
-                <button title="删除" onClick={() => remove(j)}>
+                <button title={tr("删除")} onClick={() => remove(j)}>
                   <Trash2 />
                 </button>
               </div>
@@ -662,6 +789,22 @@ export function NetworkPage({ ui, page }: { ui: UI; page: string }) {
                   {o.server_port ? ":" + o.server_port : ""}
                 </small>
               </div>
+              {!dns && (
+                <button
+                  className="link"
+                  title="重置出站流量"
+                  onClick={() =>
+                    open({
+                      kind: "confirm",
+                      title: "重置出站流量？",
+                      message: o.tag,
+                      run: () => ui.action("reset", { ID: "out:" + o.tag }),
+                    })
+                  }
+                >
+                  {bytes(s.Usage["out:" + o.tag]?.Used || 0)}
+                </button>
+              )}
               <span className="badge">
                 {o.type?.toUpperCase() || "旧版 DNS"}
               </span>
@@ -669,7 +812,7 @@ export function NetworkPage({ ui, page }: { ui: UI; page: string }) {
                 {(dns || j !== 0) && (
                   <>
                     <button
-                      title="编辑"
+                      title={tr("编辑")}
                       onClick={() =>
                         open({ kind, item: o, index: dns ? j : j - 1 })
                       }
@@ -677,7 +820,7 @@ export function NetworkPage({ ui, page }: { ui: UI; page: string }) {
                       <PencilLine />
                     </button>
                     <button
-                      title="删除"
+                      title={tr("删除")}
                       onClick={() => remove(dns ? j : j - 1)}
                     >
                       <Trash2 />
@@ -695,7 +838,7 @@ export function NetworkPage({ ui, page }: { ui: UI; page: string }) {
             onClick={() => open({ kind: "dnsRaw", item: c.DNS })}
           >
             <Code2 />
-            编辑完整 DNS 配置
+            {tr("编辑完整 DNS 配置")}
           </button>
         </div>
       )}
@@ -717,9 +860,9 @@ export function Logs({ ui }: { ui: UI }) {
   return (
     <section className="card tablecard">
       <div className="tools row">
-        <SearchBox value={q} set={set} placeholder="搜索日志" />
+        <SearchBox value={q} set={set} placeholder={tr("搜索日志")} />
         <select value={level} onChange={(e) => choose(e.target.value)}>
-          <option value="">全部级别</option>
+          <option value="">{tr("全部级别")}</option>
           {["debug", "info", "warn", "error"].map((s) => (
             <option key={s}>{s}</option>
           ))}
@@ -801,7 +944,7 @@ export function System({ ui, core }: { ui: UI; core: boolean }) {
               }
             >
               <RefreshCw />
-              重启
+              {tr("重启")}
             </button>
             <button
               className="btn"
@@ -819,12 +962,12 @@ export function System({ ui, core }: { ui: UI; core: boolean }) {
               {s.Started ? (
                 <>
                   <Square />
-                  停止
+                  {tr("停止")}
                 </>
               ) : (
                 <>
                   <Play />
-                  启动
+                  {tr("启动")}
                 </>
               )}
             </button>
@@ -832,13 +975,13 @@ export function System({ ui, core }: { ui: UI; core: boolean }) {
         </section>
         <section className="card pad stack">
           <div className="row between">
-            <h2>内核配置</h2>
+            <h2>{tr("内核配置")}</h2>
             <button
               className="btn"
               onClick={() => download("config.json", raw)}
             >
               <Download />
-              下载配置
+              {tr("下载配置")}
             </button>
           </div>
           {c.Native && (
@@ -849,9 +992,49 @@ export function System({ ui, core }: { ui: UI; core: boolean }) {
             </small>
           )}
           <small>
-            此文件包含敏感凭据。面板托管的入站没有有效用户时会停止监听。
+            此文件包含敏感凭据。除端口转发外，面板托管的入站没有有效用户时会停止监听。
           </small>
           <pre>{raw}</pre>
+        </section>
+        <ImportCore ui={ui} />
+        <section className="card pad stack">
+          <h2>面板与内核维护</h2>
+          <small>
+            升级由服务器管理员在终端执行。默认保留本机内核，指定 --core-version
+            latest 可同时升级内核。
+          </small>
+          <div className="row flexline">
+            <a
+              className="btn"
+              href="https://github.com/iCyrene093/SingUI/releases/latest"
+              target="_blank"
+              rel="noreferrer"
+            >
+              查看最新发行版
+            </a>
+            <a
+              className="btn"
+              href="https://github.com/SagerNet/sing-box/releases"
+              target="_blank"
+              rel="noreferrer"
+            >
+              sing-box 版本
+            </a>
+            <button
+              className="btn"
+              disabled={s.Demo}
+              onClick={() =>
+                ui.open({
+                  kind: "confirm",
+                  title: "重启面板？",
+                  message: "将中断连接并退出所有会话。",
+                  run: () => ui.action("restart-panel"),
+                })
+              }
+            >
+              重启面板
+            </button>
+          </div>
         </section>
       </div>
     );
@@ -861,10 +1044,15 @@ export function System({ ui, core }: { ui: UI; core: boolean }) {
         className="card pad stack"
         onSubmit={(e) => {
           e.preventDefault();
-          apply(data);
+          apply({
+            ...data,
+            Targets: [
+              ...new Set(data.Targets?.map((v) => v.trim()).filter(Boolean)),
+            ],
+          });
         }}
       >
-        <h2>基础设置</h2>
+        <h2>{tr("基础设置")}</h2>
         <div className="fields">
           {(["Name", "Host", "BaseURL"] as const).map((k, i) => (
             <label key={k}>
@@ -879,7 +1067,7 @@ export function System({ ui, core }: { ui: UI; core: boolean }) {
             </label>
           ))}
           <label>
-            内核日志级别
+            {tr("内核日志级别")}
             <select
               value={data.Level}
               onChange={(e) => set({ ...data, Level: e.target.value })}
@@ -890,16 +1078,39 @@ export function System({ ui, core }: { ui: UI; core: boolean }) {
             </select>
           </label>
         </div>
+        <h2>{tr("流量统计自动重置")}</h2>
+        <small>
+          应用到用户、入站和出站。用户可单独设置，重置不删除历史记录。
+        </small>
+        <ResetFields
+          value={data.Reset}
+          disabled={s.LegacyCore}
+          change={(Reset) => set({ ...data, Reset })}
+        />
+        <label>
+          REALITY 候选握手域名
+          <textarea
+            placeholder="每行一个已有域名"
+            value={data.Targets?.join("\n") || ""}
+            onChange={(e) =>
+              set({ ...data, Targets: e.target.value.split("\n") })
+            }
+          />
+        </label>
         <button className="btn primary self" disabled={ui.busy}>
           <Check />
-          保存设置
+          {tr("保存设置")}
         </button>
       </form>
+      {s.Channels && (
+        <Notifications key={s.Channels.Version} ui={ui} settings={s.Channels} />
+      )}
+      <Access ui={ui} />
       <Telegram ui={ui} key={s.Telegram.Version} />
       <section className="card pad row wrap accountSecurity">
         <KeyRound />
         <div className="grow">
-          <h2>账户安全</h2>
+          <h2>{tr("账户安全")}</h2>
           <small>
             {s.Demo ? (
               "演示模式已禁用账户修改"
@@ -916,7 +1127,7 @@ export function System({ ui, core }: { ui: UI; core: boolean }) {
             disabled={s.Demo || ui.busy}
             onClick={() => open({ kind: "username" })}
           >
-            修改用户名
+            {tr("修改用户名")}
             <ChevronRight />
           </button>
           <button
@@ -924,7 +1135,7 @@ export function System({ ui, core }: { ui: UI; core: boolean }) {
             disabled={s.Demo || ui.busy}
             onClick={() => open({ kind: "password" })}
           >
-            修改密码
+            {tr("修改密码")}
             <ChevronRight />
           </button>
         </div>

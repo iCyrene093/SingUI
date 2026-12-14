@@ -71,13 +71,37 @@ func uri(a Object) string {
 func (p *Panel) sub(w http.ResponseWriter, r *http.Request) {
 	p.Lock()
 	defer p.Unlock()
+	p.writeSubscription(w, r, false)
+}
+func (p *Panel) writeSubscription(w http.ResponseWriter, r *http.Request, preview bool) {
 	for _, u := range p.cfg.Users {
-		if u.Token != r.PathValue("token") || !u.allowed(p.usage[u.ID]) {
+		if !u.allowed(p.usage[u.ID]) || (preview && u.ID != r.URL.Query().Get("id")) || (!preview && u.Token != r.PathValue("token")) {
 			continue
 		}
 		var outs []Object
 		var links, tags []string
-		for _, i := range p.cfg.Inbounds {
+		var entries []Inbound
+		for _, h := range p.cfg.Hosts {
+			if !h.Enabled || h.Group != "" && !slices.Contains(u.Groups, h.Group) {
+				continue
+			}
+			for _, i := range p.cfg.Inbounds {
+				if i.ID == h.Inbound {
+					i.Name = h.Name
+					i.Host = h.Address
+					if h.Port != 0 {
+						i.Port = h.Port
+					}
+					if h.SNI != "" {
+						i.SNI = h.SNI
+					}
+					entries = append(entries, i)
+					break
+				}
+			}
+		}
+		entries = append(entries, p.cfg.Inbounds...)
+		for _, i := range entries {
 			if i.Enabled && slices.Contains(u.Inbounds, i.ID) {
 				a := i.outbound(u, p.cfg.Host)
 				outs = append(outs, a)
@@ -85,8 +109,27 @@ func (p *Panel) sub(w http.ResponseWriter, r *http.Request) {
 				tags = append(tags, i.Name)
 			}
 		}
-		if len(outs) == 0 {
+		links = append(links, u.Links...)
+		status := strings.HasSuffix(r.URL.Path, "/hwid-status")
+		if status {
+			p.acceptDevice(w, r, u)
+			return
+		}
+		f := r.URL.Query().Get("format")
+		if f == "" || f == "auto" {
+			ua := strings.ToLower(r.UserAgent())
+			switch {
+			case strings.Contains(ua, "clash") || strings.Contains(ua, "mihomo"):
+				f = "clash"
+			case strings.Contains(ua, "v2ray") || strings.Contains(ua, "shadowrocket") || strings.Contains(ua, "happ/"):
+				f = "base64"
+			}
+		}
+		if len(outs) == 0 && (len(links) == 0 || f != "raw" && f != "base64") {
 			break
+		}
+		if !preview && !p.acceptDevice(w, r, u) {
+			return
 		}
 		info := fmt.Sprintf("upload=%d; download=%d; total=%d", p.uploaded[u.ID], p.usage[u.ID]-p.uploaded[u.ID], int64(u.Quota*(1<<30)))
 		if u.Expiry != "" {
@@ -99,7 +142,27 @@ func (p *Panel) sub(w http.ResponseWriter, r *http.Request) {
 		for slices.Contains(tags, tag) {
 			tag += strconv.Itoa(len(tags))
 		}
-		switch r.URL.Query().Get("format") {
+		s := p.cfg.Subscription
+		if s.Title != "" {
+			w.Header().Set("Profile-Title", "base64:"+base64.StdEncoding.EncodeToString([]byte(s.Title)))
+		}
+		if s.Interval > 0 {
+			w.Header().Set("Profile-Update-Interval", strconv.Itoa(s.Interval))
+		}
+		group := Object{"type": "selector", "tag": tag, "outbounds": tags}
+		clashGroup := Object{"name": tag, "type": "select", "proxies": tags}
+		if s.Mode == "urltest" {
+			addr := s.URL
+			if addr == "" {
+				addr = "https://www.gstatic.com/generate_204"
+			}
+			group["type"] = "urltest"
+			group["url"] = addr
+			clashGroup["type"] = "url-test"
+			clashGroup["url"] = addr
+			clashGroup["interval"] = 300
+		}
+		switch f {
 		case "clash":
 			proxies := make([]Object, 0, len(outs))
 			for _, out := range outs {
@@ -107,14 +170,14 @@ func (p *Panel) sub(w http.ResponseWriter, r *http.Request) {
 			}
 			w.Header().Set("Content-Type", "application/yaml")
 			// JSON is a YAML 1.2 subset.
-			json.NewEncoder(w).Encode(Object{"proxies": proxies, "proxy-groups": []Object{{"name": tag, "type": "select", "proxies": tags}}, "rules": []string{"MATCH," + tag}})
+			json.NewEncoder(w).Encode(Object{"proxies": proxies, "proxy-groups": []Object{clashGroup}, "rules": []string{"MATCH," + tag}})
 		case "raw":
 			fmt.Fprint(w, strings.Join(links, "\n"))
 		case "base64":
 			fmt.Fprint(w, base64.StdEncoding.EncodeToString([]byte(strings.Join(links, "\n"))))
 		default:
 			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(Object{"outbounds": append([]Object{{"type": "selector", "tag": tag, "outbounds": tags}}, outs...), "route": Object{"final": tag}})
+			json.NewEncoder(w).Encode(Object{"outbounds": append([]Object{group}, outs...), "route": Object{"final": tag}})
 		}
 		return
 	}

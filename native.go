@@ -260,7 +260,15 @@ func (c *Config) importInbound(o Object) bool {
 		}
 	}
 	accounts, _ := o["users"].([]any)
-	if len(accounts) == 0 {
+	if i.Type == "direct" {
+		i.Network = str(o, "network")
+		if i.Network == "" {
+			i.Network = "dual"
+		}
+		i.Destination = str(o, "override_address")
+		n, _ := o["override_port"].(float64)
+		i.DestinationPort = int(n)
+	} else if len(accounts) == 0 {
 		return false
 	}
 	candidate := *c
@@ -324,6 +332,14 @@ func (n *NativeConfig) render(c Config, in, rules []Object) ([]byte, error) {
 		delete(route, "rules")
 	}
 	route["final"] = c.Final
+	if len(c.RuleSets) > 0 {
+		prev, _ := route["rule_set"].([]any)
+		all := slices.Clone(prev)
+		for _, v := range c.RuleSets {
+			all = append(all, v)
+		}
+		route["rule_set"] = all
+	}
 	log["level"] = c.Level
 	if !n.ImplicitDNS || !sameJSON(c.DNS, initial().DNS) {
 		body["dns"] = c.DNS

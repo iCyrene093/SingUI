@@ -3,7 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+
 	"fmt"
 	"maps"
 	"net"
@@ -40,20 +40,54 @@ func (j *Journal) WriteMessage(l log.Level, s string) {
 }
 func (j *Journal) read() []Entry { j.Lock(); defer j.Unlock(); return append([]Entry{}, j.lines...) }
 
-type counter struct{ up, down, live atomic.Int64 }
+type counter struct {
+	sources
+	up, down, live atomic.Int64
+}
 type tracker struct {
-	users map[string]*counter
-	ins   map[string]*counter
+	outs   map[string]*counter
+	limits map[string]int
+	users  map[string]*counter
+	ins    map[string]*counter
 }
 
-func (t *tracker) open(m adapter.InboundContext) ([]*atomic.Int64, []*atomic.Int64, func()) {
+func (t *tracker) open(m adapter.InboundContext, o adapter.Outbound) ([]*atomic.Int64, []*atomic.Int64, func()) {
 	u, i := t.users[m.User], t.ins[m.Inbound]
-	if u == nil || i == nil {
+	if i == nil {
 		return nil, nil, func() {}
 	}
-	u.live.Add(1)
+	leave := func() {}
+	up, down := []*atomic.Int64{&i.up}, []*atomic.Int64{&i.down}
+	if u != nil {
+		var ok bool
+		leave, ok = u.join(m.Source.Addr.String(), t.limits[m.User], m.Inbound)
+		if !ok {
+			return nil, nil, nil
+		}
+		up = append(up, &u.up)
+		down = append(down, &u.down)
+		u.live.Add(1)
+	}
+	var out *counter
+	if o != nil {
+		out = t.outs[o.Tag()]
+	}
+	if out != nil {
+		out.live.Add(1)
+		up = append(up, &out.up)
+		down = append(down, &out.down)
+	}
 	i.live.Add(1)
-	return []*atomic.Int64{&u.up, &i.up}, []*atomic.Int64{&u.down, &i.down}, sync.OnceFunc(func() { u.live.Add(-1); i.live.Add(-1) })
+	return up, down, sync.OnceFunc(func() {
+		leave()
+		if out != nil {
+			out.live.Add(-1)
+		}
+		if u != nil {
+			u.live.Add(-1)
+		}
+		i.live.Add(-1)
+	})
 }
 
 type tracked struct {
@@ -69,12 +103,20 @@ type packet struct {
 }
 
 func (c *packet) Close() error { c.done(); return c.PacketConn.Close() }
-func (t *tracker) RoutedConnection(_ context.Context, c net.Conn, m adapter.InboundContext, _ adapter.Rule, _ adapter.Outbound) net.Conn {
-	u, d, finish := t.open(m)
+func (t *tracker) RoutedConnection(_ context.Context, c net.Conn, m adapter.InboundContext, _ adapter.Rule, o adapter.Outbound) net.Conn {
+	u, d, finish := t.open(m, o)
+	if finish == nil {
+		c.Close()
+		return c
+	}
 	return &tracked{bufio.NewInt64CounterConn(c, u, d), finish}
 }
-func (t *tracker) RoutedPacketConnection(_ context.Context, c N.PacketConn, m adapter.InboundContext, _ adapter.Rule, _ adapter.Outbound) N.PacketConn {
-	u, d, finish := t.open(m)
+func (t *tracker) RoutedPacketConnection(_ context.Context, c N.PacketConn, m adapter.InboundContext, _ adapter.Rule, o adapter.Outbound) N.PacketConn {
+	u, d, finish := t.open(m, o)
+	if finish == nil {
+		c.Close()
+		return c
+	}
 	return &packet{bufio.NewInt64CounterPacketConn(c, u, nil, d, nil), finish}
 }
 func (t *tracker) RoutedFlow(context.Context, adapter.InboundContext, adapter.Rule, adapter.Outbound) tun.FlowTracker {
@@ -103,11 +145,15 @@ func (p *Panel) build(c Config) (coreService, error) {
 	return b, nil
 }
 func (p *Panel) makeTracker(c Config) tracker {
-	t := tracker{map[string]*counter{}, map[string]*counter{}}
+	t := tracker{map[string]*counter{}, map[string]int{}, map[string]*counter{}, map[string]*counter{}}
+	for _, tag := range c.outTags() {
+		t.outs[tag] = p.meter("out:" + tag)
+	}
 	for _, i := range c.Inbounds {
 		t.ins[i.ID] = p.meter(i.ID)
 	}
 	for _, u := range c.Users {
+		t.limits[u.Name] = u.MaxIPs
 		t.users[u.Name] = p.meter(u.ID)
 	}
 	return t
@@ -146,12 +192,12 @@ func (p *Panel) reload(c Config, persist bool) error {
 	if err != nil {
 		return err
 	}
+	compiled := c.allowedSet(p.usage)
 	previouslyRunning := p.started != 0
 	p.stop()
 	err = p.start(b, c)
 	if err == nil && persist {
-		data, _ := json.Marshal(c)
-		_, err = p.db.Exec("INSERT OR REPLACE INTO kv VALUES('config',?)", data)
+		err = p.storePeriods(c, time.Now(), true)
 	}
 	if err != nil {
 		p.stop()
@@ -168,13 +214,14 @@ func (p *Panel) reload(c Config, persist bool) error {
 		return fmt.Errorf("已回滚到原配置 · %w", err)
 	}
 	p.cfg = c
-	p.active = p.allowedSet()
+	p.active = compiled
 	return nil
 }
-func (p *Panel) allowedSet() map[string]bool {
+func (p *Panel) allowedSet() map[string]bool { return p.cfg.allowedSet(p.usage) }
+func (c Config) allowedSet(usage map[string]int64) map[string]bool {
 	m := map[string]bool{}
-	for _, u := range p.cfg.Users {
-		m[u.ID] = u.allowed(p.usage[u.ID])
+	for _, u := range c.Users {
+		m[u.ID] = u.allowed(usage[u.ID])
 	}
 	return m
 }
@@ -190,17 +237,17 @@ func (p *Panel) apply(c Config) error {
 		userIDs := func(cfg Config) map[string]string {
 			ids := map[string]string{}
 			for _, u := range cfg.Users {
-				ids[u.Name] = u.ID
+				ids[u.Name] = fmt.Sprintf("%s:%d", u.ID, u.MaxIPs)
 			}
 			return ids
 		}
 		if bytes.Equal(old, next) && maps.Equal(userIDs(c), userIDs(p.cfg)) {
-			data, _ := json.Marshal(c)
-			if _, err = p.db.Exec("INSERT OR REPLACE INTO kv VALUES('config',?)", data); err != nil {
+			compiled := c.allowedSet(p.usage)
+			if err = p.storePeriods(c, time.Now(), true); err != nil {
 				return err
 			}
 			p.cfg = c
-			p.active = p.allowedSet()
+			p.active = compiled
 			return nil
 		}
 	}

@@ -72,6 +72,12 @@ func (p *Panel) inboundDefaults() inboundDefaults {
 	return d
 }
 
+func (i Inbound) network() string {
+	if i.Type == "direct" {
+		return i.Network
+	}
+	return networkFor(i.Type)
+}
 func networkFor(protocol string) string {
 	switch protocol {
 	case "tuic", "hysteria2":
@@ -147,8 +153,8 @@ func (p *Panel) checkInboundPorts(c Config) error {
 	native := c.nativePorts()
 	for _, in := range c.Inbounds {
 		prev, exists := old[in.Port]
-		owned := exists && prev.Enabled && p.started != 0 && active[prev.ID]
-		activating := c.Running && in.Enabled && next[in.ID] && !owned
+		owned := exists && prev.Enabled && p.started != 0 && (prev.Type == "direct" || active[prev.ID])
+		activating := c.Running && in.Enabled && (in.Type == "direct" || next[in.ID]) && !owned
 		if prev == in && !activating {
 			continue
 		}
@@ -162,7 +168,7 @@ func (p *Panel) checkInboundPorts(c Config) error {
 			continue
 		}
 		ip := net.ParseIP(in.Listen)
-		netw, prevNetwork := networkFor(in.Type), networkFor(prev.Type)
+		netw, prevNetwork := in.network(), prev.network()
 		sameAddress := prev.Listen == in.Listen || net.ParseIP(prev.Listen).IsUnspecified() || ip.IsUnspecified()
 		for _, network := range []string{"tcp", "udp"} {
 			if netw != "dual" && network != netw {

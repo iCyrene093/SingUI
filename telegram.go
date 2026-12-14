@@ -108,7 +108,7 @@ func (p *Panel) saveBot(c botSettings) error {
 		offset = 0
 	}
 	raw, _ := json.Marshal(c)
-	if _, err := p.db.Exec("INSERT OR REPLACE INTO kv VALUES('telegram',?),('tgOffset',?)", raw, offset); err != nil {
+	if _, err := p.db.Exec("INSERT INTO kv VALUES('telegram',$1),('tgOffset',$2)"+upsert, raw, offset); err != nil {
 		return err
 	}
 	b.config, b.offset = c, offset
@@ -135,6 +135,10 @@ func (p *Panel) startBot() {
 	p.notify("面板已上线\n" + p.summary())
 }
 func (p *Panel) notify(msg string) {
+	p.alert("SingUI · " + p.cfg.Name + "\n" + msg)
+	p.sendBot(msg)
+}
+func (p *Panel) sendBot(msg string) {
 	if p.bot.out == nil {
 		return
 	}
@@ -236,13 +240,13 @@ func (p *Panel) poll(ctx context.Context, c botSettings, offset int64) {
 					continue
 				}
 				// Persist the high water mark before executing an administrative action.
-				if _, err = p.db.Exec("INSERT OR REPLACE INTO kv VALUES('tgOffset',?)", u.ID+1); err != nil {
+				if _, err = p.db.Exec("INSERT INTO kv VALUES('tgOffset',$1)"+upsert, u.ID+1); err != nil {
 					break
 				}
 				offset = u.ID + 1
 				p.bot.offset = offset
 				if reply := p.command(c, u); reply != "" {
-					p.notify(reply)
+					p.sendBot(reply)
 				}
 				// A batch can contain many administrative commands; allow other requests in between.
 				p.Unlock()

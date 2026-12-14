@@ -93,9 +93,12 @@ func adaptDNS(o Object, version string) error {
 
 func (c Config) renderFor(usage map[string]int64, version string) ([]byte, error) {
 	if before(version, 14) {
+		if c.Reset.enabled() {
+			return nil, errors.New("当前内核不支持流量自动重置")
+		}
 		for _, u := range c.Users {
-			if u.Quota > 0 {
-				return nil, errors.New("当前版本缺少计量接口，不能安全执行流量配额，请使用 sing-box 1.14 或更高版本")
+			if u.Quota > 0 || u.MaxIPs > 0 || u.Reset.enabled() {
+				return nil, errors.New("当前版本缺少计量接口，不能安全执行流量配额或 IP 限制，请使用 sing-box 1.14 或更高版本")
 			}
 		}
 
@@ -153,7 +156,7 @@ func (c Config) renderFor(usage map[string]int64, version string) ([]byte, error
 // Used after the service has flushed its counters during standalone handoff.
 // Do not start a second core or include the panel's private accounting API.
 func exportConfig(path, version string) error {
-	db, err := sql.Open("sqlite3", "file:"+path+"?mode=ro")
+	db, err := openStore(path, true)
 	if err != nil {
 		return err
 	}
@@ -162,7 +165,7 @@ func exportConfig(path, version string) error {
 	usage := map[string]int64{}
 	for k, target := range map[string]any{"config": &c, "usage": &usage} {
 		var data []byte
-		err = db.QueryRow("SELECT v FROM kv WHERE k=?", k).Scan(&data)
+		err = db.QueryRow("SELECT v FROM kv WHERE k=$1", k).Scan(&data)
 		if err == sql.ErrNoRows {
 			continue
 		}

@@ -12,6 +12,7 @@ require (
 )
 
 require (
+	github.com/lib/pq v1.10.9
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20251202230838-ff82c1b0f217 // indirect
 	google.golang.org/protobuf v1.36.11 // indirect
 )

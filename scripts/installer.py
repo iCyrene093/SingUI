@@ -148,15 +148,27 @@ def download(url, target):
     )
 
 
-def get_core(dst, tmp):
-    print("未找到本地内核，正在下载 sing-box 最新正式版…")
-    download("https://api.github.com/repos/SagerNet/sing-box/releases/latest", tmp / "release.json")
+def get_core(dst, tmp, requested=None):
+    route = "latest" if not requested or requested == "latest" else "tags/v" + requested
+    print("正在下载 sing-box", requested or "最新正式版", "…")
+    download("https://api.github.com/repos/SagerNet/sing-box/releases/" + route, tmp / "release.json")
     r = json.loads((tmp / "release.json").read_text())
     tag = r["tag_name"]
+    if requested not in (None, "latest") and tag != "v" + requested:
+        fail("内核版本不匹配")
     if r["draft"] or r["prerelease"] or not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
         fail("拒绝非正式版内核")
     name = "sing-box-" + tag[1:] + "-linux-" + architecture()
-    asset = next((a for a in r["assets"] if a["name"] == name + ".tar.gz"), {})
+    # Recent generic archives can require the glibc loader. Prefer the
+    # upstream musl build on Alpine and other musl hosts if available.
+    assets = {item["name"]: item for item in r["assets"]}
+    musl = Path("/etc/alpine-release").exists() or (
+        platform.libc_ver()[0] != "glibc" and any(Path("/lib").glob("ld-musl-*.so.1"))
+    )
+    base = name
+    if musl and name + "-musl.tar.gz" in assets:
+        name += "-musl"
+    asset = assets.get(name + ".tar.gz", {})
     checksum = asset.get("digest") or ""
     if not re.fullmatch("sha256:[a-f0-9]{64}", checksum):
         fail("缺少对应内核或 SHA-256 摘要")
@@ -168,7 +180,8 @@ def get_core(dst, tmp):
         fail("内核 SHA-256 校验失败")
     with tarfile.open(str(archive), "r:gz") as tar:
         for entry, target in [("sing-box", dst / "sing-box"), ("LICENSE", dst / "LICENSE.sing-box")]:
-            member = tar.getmember(name + "/" + entry)
+            prefix = name if name + "/" + entry in tar.getnames() else base
+            member = tar.getmember(prefix + "/" + entry)
             if not member.isfile():
                 fail("发布包内容无效")
             with tar.extractfile(member) as src, target.open("wb") as f:
@@ -922,7 +935,7 @@ def install(args):
             ORIGINAL = STANDALONE
         active, enabled = status(ORIGINAL)
         core, files, work = discover(args, active)
-        if core:
+        if core and not args.core_version:
             print("将复用本地内核", core)
         for f in files:
             print("将导入配置", f)
@@ -952,7 +965,7 @@ def install(args):
             "legacy": upgrade,
             "manifest_sha256": digest(Path(backup) / "manifest.json"),
         }
-    if core:
+    if core and not args.core_version:
         # Use the verified snapshot where possible, even if a package upgrade races installation.
         source = Path(meta["backup"]) / "00000000" if not upgrade else core
         shutil.copyfile(str(source), str(release / "sing-box"))
@@ -961,7 +974,7 @@ def install(args):
             shutil.copyfile(str(core.parent / "LICENSE.sing-box"), str(release / "LICENSE.sing-box"))
     else:
         with tempfile.TemporaryDirectory() as tmp:
-            expected = get_core(release, Path(tmp))
+            expected = get_core(release, Path(tmp), args.core_version)
     first = (
         as_user(release / "sing-box", "version", stdout=subprocess.PIPE, timeout=10)
         .stdout.decode()
@@ -1265,6 +1278,7 @@ def main():
         parser.add_argument("--tls-cert", type=Path)
         parser.add_argument("--tls-key", type=Path)
         parser.add_argument("--core", type=Path)
+        parser.add_argument("--core-version")
         parser.add_argument("--config", action="append", type=Path)
         parser.add_argument("--accept-http-risk", action="store_true")
         parser.add_argument("--takeover", action="store_true")
@@ -1274,6 +1288,9 @@ def main():
         group.add_argument("--restore", action="store_true")
         group.add_argument("--keep", action="store_true")
     args = parser.parse_args(sys.argv[2:])
+    if sys.argv[1] == "install" and args.core_version is not None:
+        if args.core or not re.fullmatch(r"latest|[0-9]+\.[0-9]+\.[0-9]+", args.core_version):
+            fail("请指定正式版内核版本号或 latest，不能同时指定 --core。")
     if os.geteuid() != 0:
         fail("请使用 sudo 或 root 运行。")
     if sys.argv[1] != "sync-tls":
