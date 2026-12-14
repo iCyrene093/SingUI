@@ -10,21 +10,25 @@ fetch() {
     --connect-timeout 15 --max-time 300 "$1" -o "$2"
 }
 latest_release() {
-  # GitHub's /releases/latest excludes prereleases, including our alpha builds.
+  # The GitHub release flag determines eligibility, not the spelling of a tag.
   if command -v python3 >/dev/null && \
-     fetch 'https://api.github.com/repos/iCyrene093/SingUI/releases?per_page=100' releases.json; then
+     fetch 'https://api.github.com/repos/iCyrene093/SingUI/releases/latest' release.json; then
     python3 -I -c '
 import json
-with open("releases.json", encoding="utf-8") as f:
-    releases = json.load(f)
-published = (r for r in releases if not r["draft"] and r.get("published_at"))
-print(max(published, key=lambda r: (r["published_at"], r["id"]), default={}).get("tag_name", ""))
+with open("release.json", encoding="utf-8") as f:
+    release = json.load(f)
+if release.get("draft") is not False or release.get("prerelease") is not False or not release.get("published_at"):
+    raise SystemExit(1)
+print(release["tag_name"])
 '
   else
-    # Minimal systems can bootstrap Python later. The public feed also works
-    # when the unauthenticated API quota is exhausted.
-    fetch "$releases.atom" releases.atom || return 1
-    sed -n 's|^[[:space:]]*<link [^>]*href="https://github\.com/iCyrene093/SingUI/releases/tag/\([^"/]*\)".*|\1|p' releases.atom | sed -n '1p'
+    # Without Python or API quota, only accept GitHub's official Latest redirect.
+    target=$(curl -q -fsS --proto '=https' --retry 3 --connect-timeout 15 \
+      --max-time 30 -o /dev/null -w '%{redirect_url}' "$releases/latest") || return 1
+    case "$target" in
+      "$releases"/tag/*) printf '%s\n' "${target#"$releases/tag/"}" ;;
+      *) return 1 ;;
+    esac
   fi
 }
 main() {
@@ -41,10 +45,18 @@ main() {
   tmp=$(mktemp -d /tmp/singui-download.XXXXXXXX)
   trap 'rm -rf -- "$tmp"' EXIT
   cd "$tmp"
-  if ! version=$(latest_release) || ! printf '%s\n' "$version" | awk '
+  if [ "${1:-}" = --version ]; then
+    [ "$#" -ge 2 ] || { echo '请在 --version 后指定完整的发行标签。' >&2; exit 1; }
+    version=$2
+    shift 2
+  elif ! version=$(latest_release); then
+    echo '无法确定 SingUI 最新正式发行版，已停止安装。' >&2
+    exit 1
+  fi
+  if ! printf '%s\n' "$version" | awk '
     NR == 1 && /^v[0-9]+\.[0-9]+\.[0-9]+[a-zA-Z0-9.+_-]*$/ { valid = 1 }
     END { exit !(valid && NR == 1) }'; then
-    echo '无法确定 SingUI 最新公开版本，已停止安装。' >&2
+    echo 'SingUI 发行标签无效，已停止安装。' >&2
     exit 1
   fi
   base="$releases/download/$version"
