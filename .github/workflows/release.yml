@@ -3,6 +3,11 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      source_tag:
+        description: Existing tag to rebuild for an unpublished release
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -15,7 +20,7 @@ jobs:
         include:
           - {arch: amd64, goarch: amd64, cc: gcc}
           - {arch: arm64, goarch: arm64, cc: aarch64-linux-gnu-gcc, packages: "gcc-aarch64-linux-gnu libc6-dev-arm64-cross"}
-          - {arch: armv7, goarch: arm, cc: arm-linux-gnueabihf-gcc, packages: "gcc-arm-linux-gnueabihf libc6-dev-armhf-cross"}
+          - {arch: armv7, goarch: arm, cc: "arm-linux-gnueabihf-gcc -fuse-ld=lld", packages: "gcc-arm-linux-gnueabihf libc6-dev-armhf-cross lld qemu-user"}
           - {arch: "386", goarch: "386", cc: i686-linux-gnu-gcc, packages: "gcc-i686-linux-gnu libc6-dev-i386-cross"}
           - {arch: riscv64, goarch: riscv64, cc: riscv64-linux-gnu-gcc, packages: "gcc-riscv64-linux-gnu libc6-dev-riscv64-cross"}
     runs-on: ubuntu-24.04
@@ -23,6 +28,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.source_tag && format('refs/tags/{0}', inputs.source_tag) || github.sha }}
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -44,6 +50,8 @@ jobs:
           GOARM: '7'
         run: |
           make build
+          # Check ARM startup as well as the ELF headers before packaging.
+          if [[ "$GOARCH" == arm ]]; then qemu-arm ./singui -help >/dev/null 2>&1; fi
           if readelf -l singui | grep -q INTERP; then exit 1; fi
           if [[ "$GOARCH" == amd64 ]]; then
             ./scripts/package.sh
@@ -66,6 +74,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.source_tag && format('refs/tags/{0}', inputs.source_tag) || github.sha }}
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -76,9 +85,15 @@ jobs:
       - name: Upload packages without changing release notes
         env:
           GH_TOKEN: ${{ github.token }}
+          SOURCE_TAG: ${{ inputs.source_tag }}
         run: |
           tag="v$(node -p 'require("./package.json").version.replace("-alpha", "alpha")')"
           [[ "$GITHUB_REF_TYPE" != tag || "$GITHUB_REF_NAME" == "$tag" ]]
           [[ "$(gh release view "$tag" --json isDraft --jq .isDraft)" == true ]]
           (cd release && sha256sum SingUI-* > SHA256SUMS)
-          gh release upload "$tag" release/SingUI-* release/SHA256SUMS
+          options=()
+          if [[ -n "$SOURCE_TAG" ]]; then
+            [[ "$SOURCE_TAG" == "$tag" ]]
+            options+=(--clobber)
+          fi
+          gh release upload "$tag" release/SingUI-* release/SHA256SUMS "${options[@]}"
