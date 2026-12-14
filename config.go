@@ -147,6 +147,9 @@ func (c *Config) prepare() error {
 	inboundTypes := make(map[string]string, len(c.Inbounds))
 	for j := range c.Inbounds {
 		i := &c.Inbounds[j]
+		if i.Listen == "" {
+			i.Listen = "0.0.0.0"
+		}
 		inboundTypes[i.ID] = i.Type
 		if ports[i.Port] {
 			return portError(fmt.Sprintf("端口 %d 已被其他入站占用，请更换端口。", i.Port))

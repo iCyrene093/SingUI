@@ -210,7 +210,7 @@ export const newIn = (): Inbound => ({
   ID: id(),
   Name: "",
   Type: "vless",
-  Listen: "::",
+  Listen: "0.0.0.0",
   Host: "",
   Port: 0,
   Transport: "tcp",

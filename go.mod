@@ -5,6 +5,7 @@ go 1.26.11
 require (
 	github.com/gofrs/uuid/v5 v5.5.1
 	github.com/mattn/go-sqlite3 v1.14.32
+	github.com/mholt/acmez/v3 v3.1.6
 	github.com/sagernet/sing v0.9.7-0.20261206004712-46da6330808e
 	github.com/sagernet/sing-box v1.14.9
 	github.com/sagernet/sing-tun v0.9.7-0.20261210153310-9920e8469dfc

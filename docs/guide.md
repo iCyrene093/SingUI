@@ -6,7 +6,7 @@ SingUI 使用 Go、SQLite 和嵌入式 React 界面，运行时无需 Node.js �
 
 使用 [一键安装](../README.md#一键安装) 前请准备 curl、CA 证书、tar、gzip、sha256sum 和可执行的临时目录。面板为静态链接的 Linux 程序，提供 amd64、arm64、ARMv7、386 和 riscv64 安装包。复用的外部内核仍须兼容本机系统。
 
-安装脚本支持 systemd、OpenRC、使用 `/var/service` 的 runit，以及提供 update-rc.d 和 start-stop-daemon 的 SysVinit。脚本会尝试通过 apt、dnf、yum、apk、pacman、zypper 或 xbps-install 补齐依赖。其他发行版可预装 Python 3.6+、curl 和账户管理工具。域名模式需要 systemd 定时器或 cron。仅在需要 SingUI 签发和管理证书时安装 Certbot。极简容器没有服务管理器时请手动运行。
+安装脚本支持 systemd、OpenRC、使用 `/var/service` 的 runit，以及提供 update-rc.d 和 start-stop-daemon 的 SysVinit。脚本会尝试通过 apt、dnf、yum、apk、pacman、zypper 或 xbps-install 补齐依赖。其他发行版可预装 Python 3.6+、curl 和账户管理工具。HTTPS 续期需要 systemd 定时器或 cron。仅自动签发域名证书时需要 Certbot。极简容器没有服务管理器时请手动运行。
 
 ## 安装与升级
 
@@ -17,10 +17,11 @@ SingUI 使用 Go、SQLite 和嵌入式 React 界面，运行时无需 Node.js �
 在终端按提示选择访问方式。
 
 - **域名 HTTPS** 是推荐方式。输入域名后自动检测并复用本机证书。新建 TLS 入站时可复用面板域名和证书。
-- **仅本机访问** 是无域名时的默认选项。按安装提示使用 SSH 转发，在本机打开面板。
-- **IP 直连** 需要明确确认。不推荐使用，HTTP 明文传输会让管理员密码、会话、订阅和配置面临被截获或篡改的风险。请只允许可信网络访问。
+- **IP HTTPS** 在域名留空时启用。安装器优先使用本机公网地址，必要时通过 api64.ipify.org 查询出口 IP。请确认或输入可直达服务器的公网 IPv4 或 IPv6。也可使用 `--ip IP` 指定地址。NAT 环境需将 TCP 80 和面板端口转发到本机。
+- **仅本机访问** 可用 `--local` 指定，通过 SSH 转发打开面板。
+- **子节点** 可用 `client-only` 安装，只提供 HTTPS 管理 API、健康检查和订阅。请在管理端的「节点管理」中添加安装时显示的完整地址和 API Key。
 
-首次安装随机选择 10000–59999 之间的端口，生成 128 位随机管理路径和管理员初始密码。脚本不会修改防火墙。首次使用 `admin` 登录后，请前往「面板设置 → 账户安全」修改用户名和初始密码。
+首次安装随机选择 10000–59999 之间的端口，生成 128 位随机管理路径。脚本不会修改防火墙。完整面板首次使用 `admin` 登录后，请前往「面板设置 → 账户安全」修改用户名和初始密码。
 
 也可以从 [GitHub Releases](https://github.com/iCyrene093/SingUI/releases) 下载对应架构的自解压包，核对同版本的 SHA256SUMS 后执行。以下示例适用于 x86_64，选一条执行即可。
 
@@ -28,6 +29,7 @@ SingUI 使用 Go、SQLite 和嵌入式 React 界面，运行时无需 Node.js �
 sudo sh SingUI-linux-amd64.run
 sudo sh SingUI-linux-amd64.run --domain panel.example.com --email admin@example.com
 sudo sh SingUI-linux-amd64.run --domain panel.example.com --tls-cert /etc/ssl/panel/fullchain.pem --tls-key /etc/ssl/panel/privkey.pem
+sudo sh SingUI-linux-amd64.run client-only --ip "$PUBLIC_IP"
 sudo sh SingUI-linux-amd64.run --local --core /usr/local/bin/sing-box --config /etc/sing-box
 ```
 
@@ -35,7 +37,8 @@ sudo sh SingUI-linux-amd64.run --local --core /usr/local/bin/sing-box --config /
 
 - **复用已有证书。** 安装器会检查 Certbot 的 `/etc/letsencrypt/live/*`、acme.sh 的 `/root/.acme.sh` 和 `/etc/acme.sh`，以及 `/root/cert`、`/etc/nginx/ssl`、`/etc/ssl/certs` 和宝塔面板的常见证书布局。支持多域名、通配符和带编号的证书目录。优先选择明确包含该域名的证书，同等条件下选择到期更晚的证书。
 - **指定其他路径。** 同时传入 `--tls-cert` 和 `--tls-key`，使用完整 PEM 证书链和未加密私钥的绝对路径。文件和所在目录应归 root 所有，其他用户不可写。安装器会检查域名、有效期、系统信任链和私钥。指定的证书校验失败时会停止安装，不会另行申请。
-- **自动签发。** 自动检测未找到可用证书时，SingUI 使用 Certbot standalone 申请并续期。请将域名 A 记录及已有的 AAAA 记录正确解析到服务器，保持公网 TCP 80 可达且空闲。使用自动签发即同意 [Let’s Encrypt 服务条款](https://letsencrypt.org/repository/)。
+- **域名签发。** 自动检测未找到可用证书时，SingUI 使用 Certbot standalone 申请并续期。请将域名 A 记录及已有的 AAAA 记录正确解析到服务器，保持公网 TCP 80 可达且空闲。使用自动签发即同意 [Let’s Encrypt 服务条款](https://letsencrypt.org/repository/)。
+- **IP 签发。** 安装器通过内置 ACME 客户端向 Let’s Encrypt 申请 `shortlived` 短期 IP 证书，使用 HTTP-01 验证。请保持 TCP 80 可用。系统每小时检查一次，剩余有效期不超过 48 小时便尝试续期。签发失败不会回退到 HTTP。私有地址可指定包含对应 IP SAN 的受信任证书。
 - **续期和热加载。** 复用证书时，请保留原工具的续期任务。SingUI 不修改原始证书和私钥权限，也不需要为复用额外开放 80 端口。Certbot 部署钩子可在续期后立即同步，外部证书另有每 15 分钟一次的同步检查。校验通过后，面板自动切换证书，新连接会使用新证书，无需重启。文件更新不完整或校验失败时继续使用上一次有效的副本。
 
 ### 管理员账户
@@ -48,7 +51,7 @@ sudo sh SingUI-linux-amd64.run --local --core /usr/local/bin/sing-box --config /
 
 安装时先定位原服务及其运行参数，查找常用路径下的程序和配置。可用 `--core` 和可重复的 `--config` 指定绝对路径，支持单文件和包含多个 JSON 文件的目录。已安装的程序须为 root 持有、其他用户不可写的可执行正式版。脚本复用该版本的副本，不会替换原程序。未指定版本且本地没有内核时，从 SagerNet/sing-box 获取最新正式版并核对 SHA-256 和版本号。
 
-原程序、配置副本和服务状态保存在 `/var/backups/singui/before-*`。检测到已启用或运行中的独立服务时，接管需输入 `YES`，会短暂中断连接。无人值守部署可用 `--takeover` 明确授权。自动部署优先使用 `--local` 或 `--domain`。IP 直连的非交互参数为 `--ip 服务器IP --accept-http-risk`。
+原程序、配置副本和服务状态保存在 `/var/backups/singui/before-*`。检测到已启用或运行中的独立服务时，接管需输入 `YES`，会短暂中断连接。无人值守部署可用 `--takeover` 明确授权。自动部署可用 `--local`、`--ip IP` 或 `--domain 域名`。旧版明文 IP 安装升级时保留原访问方式。仅完整面板显式使用 `--ip IP --accept-http-risk` 才可选择明文 HTTP，不推荐，密码和会话可能被截获。
 
 - 导入时按文件名合并配置，面板采用实际选中的内核校验，在接管前检查兼容性。配置或权限不兼容时不会强制换成新版。证书、密钥、规则集等外部文件仍需由系统维护，确保运行账户 singui 可访问，且自行备份。
 - 可完整映射的入站和用户可直接编辑。高级入站、复杂路由及其余选项按原生格式保留，可在「核心管理」查看。原生规则在面板规则前执行，原生入站不参与用户配额和订阅管理。导入后以面板数据库为准，原文件不再同步。
@@ -69,7 +72,7 @@ sudo /usr/local/sbin/singui-uninstall
 
 ## 运行与维护
 
-程序在 `/opt/singui/current`，数据库在 `/var/lib/singui/singui.db`，安装记录在 `/etc/singui`。证书来源记录在 `/etc/singui/tls-source.json`。systemd 使用 `singui-renew.timer`，其他系统使用 cron 或周期任务，请确保调度服务运行。SingUI 自行签发的证书在 systemd 下每天检查两次续期。
+程序在 `/opt/singui/current`，数据库在 `/var/lib/singui/singui.db`，安装记录在 `/etc/singui`。证书来源记录在 `/etc/singui/tls-source.json`。systemd 使用 `singui-renew.timer`，其他系统使用 cron 或周期任务，请确保调度服务运行。systemd 每天检查两次托管的域名证书，每小时检查一次托管的 IP 证书。
 
 ```sh
 sudo systemctl status singui
@@ -77,7 +80,7 @@ sudo journalctl -u singui -n 100
 sudo systemctl list-timers singui-renew.timer
 # 立即从记录的来源同步证书
 sudo python3 -I /opt/singui/current/installer.py sync-tls
-# 仅对 SingUI 自行签发的证书测试续期
+# 仅对 Certbot 管理的域名证书测试续期
 sudo certbot renew --dry-run --cert-name singui-panel.example.com
 ```
 
@@ -119,7 +122,7 @@ chmod +x singui
 ## 管理流程
 
 1. 在「面板设置」填写客户端可访问的节点域名或 IP。默认值 127.0.0.1 仅供本机使用。可另外指定 HTTPS 订阅地址。对外提供订阅时仅转发管理子目录内的 sub/ 路径，设置自定义订阅地址时应填入包含前缀的完整基地址。默认的订阅 URL 会包含随机目录，请不要将目录当作身份验证手段，关闭该路径的访问日志，并将管理界面限制在可信网络内。
-2. 新建入站。支持 VLESS、VMess、Hysteria2、TUIC、Trojan、AnyTLS、Shadowsocks、Mixed、SOCKS、HTTP。可在创建时添加首个用户。监听地址 :: 通常绑定所有接口，请根据用途收窄监听范围。明文协议仅用于可信网络。低端口可能需要额外的绑定权限。
+2. 新建入站。支持 VLESS、VMess、Hysteria2、TUIC、Trojan、AnyTLS、Shadowsocks、Mixed、SOCKS、HTTP。可在创建时添加首个用户。默认监听 `0.0.0.0`（所有 IPv4 接口）。已有入站会保留原值。若只监听 `127.0.0.1`，请手动编辑。IPv6 可指定 `::`。明文协议仅用于可信网络。低端口可能需要额外的绑定权限。
    - **证书**　新建入站选择 TLS 时，自动填入面板域名、订阅节点地址、证书和私钥路径。各项均可手动修改。未在 SingUI 上直接配置 HTTPS（如仅由反向代理终止 TLS）时，请填写服务器上的证书路径，确保内核可读。REALITY 的握手域名单独填写。
    - **端口**　仅 TLS 和 REALITY 优先使用 443。关闭 TLS 的入站、Shadowsocks、Mixed、SOCKS、HTTP 和端口转发直接随机选择可用端口。已配置的入站会保留端口，包括无用户或停用的入站。优先使用 443 时，如该端口已被占用或当前账户无权绑定，面板会随机选择可用端口，并在输入框下方提示。保存前会按监听地址和协议再次校验端口，手动填写的端口冲突时会要求修改。
 3. 在「用户管理」选择一个或多个入站，设置总流量上限及到期日。配额按 1024³ 字节计，0 表示不限，到期日包含当日并按 UTC 结算。除端口转发外，没有有效用户的托管入站不会开启监听。同一面板内入站端口不可重复。
@@ -150,7 +153,7 @@ chmod +x singui
 
 在「入站管理 → 新建入站」中选择「端口转发」。填写监听地址、监听端口、目标地址和目标端口，选择 TCP、UDP 或 TCP + UDP。双协议模式会分别校验两个套接字。配置使用 sing-box 的 `direct` 入站，转发后的流量遵循路由规则，计入入站和出站流量。可在入站列表查看每个转发端口的总量，悬停查看上传和下载明细。外部 sing-box 1.14 之前的兼容模式不支持连接计量。
 
-**此类入站启用后会直接监听，不使用用户认证。** 新建时默认只监听 127.0.0.1。开放到其他网络前请限制来源，并确认目标不会指回监听端口。用户停用、过期或配额用尽对端口转发无效。
+**此类入站启用后会直接监听，不使用用户认证。** 新建时默认监听所有 IPv4 接口。请按需限制来源，并确认目标不会指回监听端口。用户停用、过期或配额用尽对端口转发无效。
 
 ### 自动重置流量
 
@@ -176,7 +179,18 @@ chmod +x singui
 
 ### 节点和接口
 
-在受管 SingUI 的「面板设置」中创建令牌。令牌明文只显示一次，选择 1 至 365 天有效期。仅监控可读取节点状态与主机指标，运维增加内核启停、面板重启与流量重置，配置权限另可读取代理凭据、日志并更新配置。请为每台机器单独签发最低权限令牌。
+使用 `client-only` 安装时，终端只显示一次配置权限的 API Key，长期有效。普通升级保留密钥及撤销状态。在子节点终端执行以下命令即可管理密钥，无需重启面板。撤销后入站和订阅保持运行。重新生成后旧密钥立即失效，请更新管理端。
+
+```sh
+# 仅撤销
+sudo /usr/local/sbin/singui-apikey remove
+# 重新生成，自动撤销旧密钥
+sudo /usr/local/sbin/singui-apikey regenerate
+```
+
+节点地址支持域名和 IP，例如 `https://192.0.2.1:8443/panel/` 或 `https://[2001:db8::1]:8443/panel/`。证书必须包含对应的域名或 IP 地址。公有 CA 证书通常无需填写 CA 字段。
+
+完整面板可在受管 SingUI 的「面板设置」中创建令牌。令牌明文只显示一次，有效天数留空即长期有效，也可指定 1 至 365 天。已有令牌的到期时间保持不变。仅监控可读取节点状态与主机指标，运维增加内核启停、面板重启与流量重置，配置权限另可读取代理凭据、日志并更新配置。请为每台机器单独签发最低权限令牌。
 
 使用 Shadowsocks 2022 时，请将管理端与受管端都升级到 0.1.2alpha 或更新版本。旧版仍可查看摘要和操作内核，部分远程功能需要新版接口。升级需在各服务器终端执行。
 

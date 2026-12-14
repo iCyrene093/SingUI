@@ -146,13 +146,15 @@ export function Access({ ui }: { ui: UI }) {
                   " · " +
                   scopes[g.Scope] +
                   " · " +
-                  (g.Until * 1000 < Date.now()
+                  (g.Until !== 0 && g.Until * 1000 < Date.now()
                     ? "已过期"
                     : g.Enabled
                       ? "有效"
                       : "停用") +
                   " · " +
-                  new Date(g.Until * 1000).toLocaleDateString()
+                  (g.Until
+                    ? new Date(g.Until * 1000).toLocaleDateString()
+                    : tr("长期有效"))
                 : "创建令牌"}
             </summary>
             <form
@@ -171,9 +173,10 @@ export function Access({ ui }: { ui: UI }) {
                       Name: d.get("Name"),
                       Scope: d.get("Scope"),
                       Pin: d.get("Pin"),
-                      Until:
-                        Math.floor(Date.now() / 1000) +
-                        Number(d.get("Days")) * 86400,
+                      Until: d.get("Days")
+                        ? Math.floor(Date.now() / 1000) +
+                          Number(d.get("Days")) * 86400
+                        : 0,
                     };
                 call(async () => {
                   const r = await api<{ Key: string; Tokens: Grant[] }>(
@@ -216,8 +219,7 @@ export function Access({ ui }: { ui: UI }) {
                       name="Days"
                       min="1"
                       max="365"
-                      required
-                      defaultValue="30"
+                      placeholder={tr("长期有效")}
                     />
                   </label>
                   <label>

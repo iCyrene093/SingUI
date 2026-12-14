@@ -95,10 +95,10 @@ func (p *Panel) nodeList() []Object {
 // Each call is directed only to the saved HTTPS endpoint. Never forward browser
 // headers, cookies or redirects, even to another path on the same server.
 type nodeReply struct {
-	Data                      json.RawMessage
-	Fingerprint               string
-	CertificateUntil, Latency int64
-	status                    int
+	Data                                       json.RawMessage
+	Fingerprint                                string
+	CertificateFrom, CertificateUntil, Latency int64
+	status                                     int
 }
 
 func (n node) request(ctx context.Context, method, path string, body []byte) (nodeReply, error) {
@@ -127,6 +127,7 @@ func (n node) request(ctx context.Context, method, path string, body []byte) (no
 	defer resp.Body.Close()
 	cert := resp.TLS.PeerCertificates[0]
 	out.status = resp.StatusCode
+	out.CertificateFrom = cert.NotBefore.Unix()
 	out.CertificateUntil = cert.NotAfter.Unix()
 	out.Fingerprint = hashText(string(cert.Raw))
 	switch resp.StatusCode {

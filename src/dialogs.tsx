@@ -267,7 +267,6 @@ function InForm({
         ? { Method: ssMethod.current, SSKey: ssKeys.current[ssMethod.current] }
         : {}),
       Network: i.Network || "tcp",
-      Listen: t === "direct" && i.Listen === "::" ? "127.0.0.1" : i.Listen,
       Security:
         t === "vless"
           ? "reality"
@@ -292,7 +291,7 @@ function InForm({
           ))}
         </select>
       </label>
-      {field("Listen", "监听地址", "::", true)}
+      {field("Listen", "监听地址", "0.0.0.0", true)}
       <div className="portField">
         <label>
           {tr("监听端口")}
@@ -531,7 +530,9 @@ function InForm({
       </div>
       <small className="full hint">
         {forward
-          ? "端口转发不验证用户，启用即监听。默认仅本机可访问，请确认监听范围并避免转发环路。流量遵循路由规则。"
+          ? tr(
+              "端口转发不验证用户，启用即监听。默认监听所有 IPv4 接口，请确认访问范围并避免转发环路。流量遵循路由规则。",
+            )
           : "没有有效用户时不开放端口。修改运行配置会重载内核，已有连接将断开。"}
       </small>
     </div>

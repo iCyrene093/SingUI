@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -129,7 +130,7 @@ func (p *Panel) tokenChange(w http.ResponseWriter, f grant, op string) error {
 	next := slices.Clone(p.Tokens)
 	key := ""
 	if op == "create" {
-		if len(next) >= 100 || strings.TrimSpace(f.Name) == "" || len(f.Name) > 80 || !slices.Contains([]string{"monitor", "operate", "config"}, f.Scope) || f.Until <= time.Now().Unix() || f.Until > time.Now().Add(366*24*time.Hour).Unix() {
+		if len(next) >= 100 || strings.TrimSpace(f.Name) == "" || len(f.Name) > 80 || !slices.Contains([]string{"monitor", "operate", "config"}, f.Scope) || f.Until != 0 && (f.Until <= time.Now().Unix() || f.Until > time.Now().Add(366*24*time.Hour).Unix()) {
 			return errors.New("请检查名称、权限和有效期")
 		}
 		f.Pin = strings.ToLower(strings.ReplaceAll(strings.TrimSpace(f.Pin), ":", ""))
@@ -186,15 +187,46 @@ func nodePermission(method, action string) string {
 	return ""
 }
 
+// The installer owns this file. Only the digest is stored, outside the
+// database, so restoring a backup cannot re-enable a previous management key.
+func readNodeKey(path string) (token, error) {
+	var data struct {
+		Digest string
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return token{}, err
+	}
+	if json.Unmarshal(raw, &data) != nil || (data.Digest != "" && len(data.Digest) != 64) {
+		return token{}, errors.New("子节点密钥记录无效")
+	}
+	if data.Digest == "" {
+		return token{}, nil // Explicitly revoked. Subscriptions continue serving.
+	}
+	if _, err := hex.DecodeString(data.Digest); err != nil {
+		return token{}, errors.New("子节点密钥摘要无效")
+	}
+	return token{Grant: grant{ID: "client-only", Name: "远程管理", Scope: "config", Enabled: true}, Digest: data.Digest}, nil
+}
+
 func (p *Panel) requestGrant(r *http.Request) grant {
 	key, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok || p.demo {
 		return grant{}
 	}
 	digest := hashText(key)
+	if p.clientKeyFile != "" {
+		// An atomic local key change takes effect on the next API request,
+		// without a panel restart or interruption of existing proxy sessions.
+		t, err := readNodeKey(p.clientKeyFile)
+		if err != nil || !t.Grant.Enabled || !hmac.Equal([]byte(digest), []byte(t.Digest)) {
+			return grant{}
+		}
+		return t.Grant
+	}
 	for _, t := range p.Tokens {
 		g := t.Grant
-		if !g.Enabled || g.Until <= time.Now().Unix() || !hmac.Equal([]byte(digest), []byte(t.Digest)) {
+		if !g.Enabled || (g.Until != 0 && g.Until <= time.Now().Unix()) || !hmac.Equal([]byte(digest), []byte(t.Digest)) {
 			continue
 		}
 		if g.Pin != "" && (r.TLS == nil || len(r.TLS.PeerCertificates) == 0 || hashText(string(r.TLS.PeerCertificates[0].Raw)) != g.Pin) {
@@ -207,7 +239,7 @@ func (p *Panel) requestGrant(r *http.Request) grant {
 
 func (p *Panel) authorized(r *http.Request, action string) bool {
 	if r.Header.Get("Authorization") == "" {
-		return p.auth(r)
+		return p.clientKeyFile == "" && p.auth(r)
 	}
 	scope := p.requestGrant(r).Scope
 	if scope == "" {
@@ -227,7 +259,7 @@ func (p *Panel) authorized(r *http.Request, action string) bool {
 	return false
 }
 
-const panelVersion = "0.1.2alpha"
+const panelVersion = "0.2.0alpha"
 
 func (p *Panel) nodeSummary(r *http.Request, hours int64) Object {
 	g := p.requestGrant(r)

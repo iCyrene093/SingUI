@@ -74,12 +74,14 @@ main() {
     elif command -v doas >/dev/null; then elevate=doas
     else echo '请以 root 用户运行。' >&2; exit 1; fi
   fi
-  if [ -t 0 ] || [ "$#" -gt 0 ]; then
+  if [ -t 0 ]; then
     $elevate sh "./$file" "$@"
   elif ( : </dev/tty ) 2>/dev/null; then
-    $elevate sh "./$file" </dev/tty
+    $elevate sh "./$file" "$@" </dev/tty
+  elif [ "$#" -gt 0 ]; then
+    $elevate sh "./$file" "$@"
   else
-    echo '交互安装需要终端。自动部署请下载脚本并指定 --local 或 --domain。' >&2
+    echo '交互安装需要终端。自动部署请下载脚本并指定 --local、--ip 或 --domain。' >&2
     exit 1
   fi
 }

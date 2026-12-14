@@ -5,8 +5,8 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 root=$(CDPATH='' cd -- "$(dirname "$0")" && pwd)
 case "${1:-}" in
   --help|-h)
-    echo 'sh install.sh [--domain DOMAIN [--email EMAIL] [--tls-cert FULLCHAIN --tls-key KEY] | --local | --ip IP --accept-http-risk] [--core PATH | --core-version VERSION] [--config FILE_OR_DIR] [--takeover]'
-    echo '默认交互安装。IP 直连使用 HTTP，不推荐，账号、密码和配置等数据可能被截获。'
+    echo 'sh install.sh [client-only] [--domain DOMAIN | --ip IP | --local] [--email EMAIL] [--tls-cert FULLCHAIN --tls-key KEY] [--rotate-key] [--core PATH | --core-version VERSION] [--config FILE_OR_DIR] [--takeover]'
+    echo '域名留空使用 IP HTTPS，自动签发和续期。client-only 安装子节点，使用 --rotate-key 更换管理密钥。'
     echo '卸载请运行 /usr/local/sbin/singui-uninstall [--restore | --keep]'
     exit 0 ;;
 esac

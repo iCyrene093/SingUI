@@ -46,6 +46,7 @@ type Panel struct {
 	sync.Mutex
 	db                             *sql.DB
 	demo                           bool
+	clientKeyFile                  string
 	admin                          string
 	hash                           []byte
 	sessions                       map[string]time.Time
@@ -328,7 +329,7 @@ func (p *Panel) api(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "非法请求", 403)
 		return
 	}
-	if action == "login" && r.Method == "POST" {
+	if p.clientKeyFile == "" && action == "login" && r.Method == "POST" {
 		p.account(w, r, action)
 		return
 	}
@@ -568,8 +569,12 @@ func (p *Panel) api(w http.ResponseWriter, r *http.Request) {
 func (p *Panel) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/{action}", p.api)
-	mux.HandleFunc("/api/remote/{id}/{revision}/{action}", p.remoteAPI)
-	mux.HandleFunc("GET /ws", p.stream)
+	if p.clientKeyFile == "" {
+		mux.HandleFunc("/api/remote/{id}/{revision}/{action}", p.remoteAPI)
+		mux.HandleFunc("GET /ws", p.stream)
+		dir, _ := fs.Sub(assets, "dist")
+		mux.Handle("/", http.FileServerFS(dir))
+	}
 	mux.HandleFunc("GET /ready", func(w http.ResponseWriter, r *http.Request) {
 		p.Lock()
 		defer p.Unlock()
@@ -581,8 +586,6 @@ func (p *Panel) handler() http.Handler {
 	})
 	mux.HandleFunc("GET /sub/{token}", p.sub)
 	mux.HandleFunc("GET /sub/{token}/hwid-status", p.sub)
-	dir, _ := fs.Sub(assets, "dist")
-	mux.Handle("/", http.FileServerFS(dir))
 	var routed http.Handler = mux
 	if p.prefix != "" {
 		root := http.NewServeMux()
@@ -615,6 +618,9 @@ func main() {
 	key := flag.String("tls-key", "", "panel private key")
 	checkTLS := flag.Bool("check-tls", false, "verify the server certificate and key for -domain without starting services")
 	domain := flag.String("domain", "", "initial node host")
+	ipAccount := flag.String("issue-ip-cert", "", "issue a short-lived certificate for -domain using this ACME account key file")
+	email := flag.String("acme-email", "", "optional ACME account contact")
+	clientFile := flag.String("client-only", "", "HTTPS subnode mode with a management key digest file")
 	convert := flag.Bool("import-config", false, "convert native sing-box files to a first-run configuration on stdout")
 	dir := flag.String("core-directory", "", "original working directory of the imported core")
 	seed := flag.String("seed", "", "initial configuration, used only when the database has no configuration")
@@ -636,12 +642,21 @@ func main() {
 		}
 		return
 	}
+	if *ipAccount != "" {
+		if err := issueIPCertificate(letsEncryptDirectory, ":80", *domain, *ipAccount, *email, *cert, *key); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if *checkTLS {
 		leaf, err := verifyPanelCertificate(*domain, *cert, *key)
 		if err != nil {
 			log.Fatal(err)
 		}
 		exact := 0
+		if net.ParseIP(*domain) != nil {
+			exact = 1 // IP verification requires an exact IP SAN.
+		}
 		for _, name := range leaf.DNSNames {
 			if strings.EqualFold(name, *domain) {
 				exact = 1
@@ -701,6 +716,14 @@ func main() {
 		}
 		server.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: get, ClientAuth: tls.RequestClientCert}
 	}
+	if *clientFile != "" {
+		if *demo || server.TLSConfig == nil {
+			log.Fatal("子节点需要 HTTPS 且不支持演示模式")
+		}
+		if _, err := readNodeKey(*clientFile); err != nil {
+			log.Fatal(err)
+		}
+	}
 	listener, err := net.Listen("tcp", *addr)
 	if err != nil {
 		log.Fatal(err)
@@ -720,9 +743,13 @@ func main() {
 			log.Fatal(err)
 		}
 	}
-	p.Lock()
-	p.startBot()
-	p.Unlock()
+	if *clientFile != "" {
+		p.clientKeyFile = *clientFile
+	} else {
+		p.Lock()
+		p.startBot()
+		p.Unlock()
+	}
 	p.relaunch = make(chan struct{}, 1)
 	server.Handler = p.handler()
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -740,7 +767,9 @@ func main() {
 			cancel()
 		}
 	}()
-	go p.watchNodes(ctx)
+	if p.clientKeyFile == "" {
+		go p.watchNodes(ctx)
+	}
 	restart := false
 	ticker := time.NewTicker(2 * time.Second)
 	for {

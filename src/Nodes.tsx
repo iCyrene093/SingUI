@@ -233,6 +233,7 @@ type Status = {
   Checked: number;
   LastSuccess: number;
   Latency: number;
+  CertificateFrom?: number;
   CertificateUntil: number;
   Until: number;
   Started: number;
@@ -256,16 +257,21 @@ const scope = (v: string) =>
   );
 const refNode = ({ ID, Revision }: Remote) => ({ ID, Revision });
 const configured = (v: Status) => !v.Scope || v.Scope === "config";
+function certificateDue(s: Status) {
+  // A new short-lived IP certificate expires in less than a week.
+  const lifetime = s.CertificateUntil - (s.CertificateFrom || 0);
+  const lead = lifetime > 0 && lifetime <= 7 * 86400 ? 86400 : 7 * 86400;
+  return (
+    s.CertificateUntil > 0 && s.CertificateUntil < Date.now() / 1000 + lead
+  );
+}
 function CertificateInfo({ status: s }: { status: Status }) {
   return (
     <div className="nodeCert">
-      <span
-        className={
-          s.CertificateUntil < Date.now() / 1000 + 7 * 86400 ? "danger" : ""
-        }
-      >
+      <span className={certificateDue(s) ? "danger" : ""}>
         TLS · {date(s.CertificateUntil)} 到期
       </span>
+      {s.Until === 0 && s.Scope && <span>API Key · {tr("长期有效")}</span>}
       {s.Until > 0 && (
         <span
           className={s.Until < Date.now() / 1000 + 7 * 86400 ? "danger" : ""}
@@ -375,6 +381,11 @@ function NodeEditor({
             />
           </label>
         ))}
+        <small className="full hint">
+          {tr(
+            "支持域名或 IP 证书。请粘贴完整 HTTPS 地址，IPv6 地址需加方括号。",
+          )}
+        </small>
         <datalist id="nodeGroups">
           {groups.map((g) => (
             <option key={g}>{g}</option>
@@ -754,8 +765,9 @@ export function Nodes({ ui, reload }: { ui: UI; reload: () => Promise<void> }) {
             </span>
             <h2>{tr("集中管理多台 SingUI")}</h2>
             <p>
-              在受管面板的「面板设置」创建 API 令牌，再用 HTTPS
-              地址接入。可按组检查连接、批量运维，或进入单台节点管理配置。
+              {tr(
+                "使用子节点安装时显示的 HTTPS 地址和 API Key 接入。完整面板可在「面板设置」中创建 API 令牌。",
+              )}
             </p>
           </div>
         )}
@@ -970,11 +982,13 @@ export function Nodes({ ui, reload }: { ui: UI; reload: () => Promise<void> }) {
                     </div>
                   )}
                   {ok &&
-                    [s.CertificateUntil, s.Until].some(
-                      (t) => t > 0 && t < Date.now() / 1000 + 604800,
-                    ) && (
+                    (certificateDue(s) ||
+                      (s.Until > 0 &&
+                        s.Until < Date.now() / 1000 + 604800)) && (
                       <small className="danger">
-                        证书或令牌将在 7 天内到期，请查看详情。
+                        {certificateDue(s)
+                          ? tr("TLS 证书即将到期，请检查续期状态。")
+                          : tr("API 令牌将在 7 天内到期，请及时更换。")}
                       </small>
                     )}
                   <div className="row flexline nodeOps">

@@ -65,7 +65,11 @@ func (p *Panel) health(hours int64) Object {
 	if raw, e := os.ReadFile(p.tlsDefaults.Cert); e == nil {
 		if b, _ := pem.Decode(raw); b != nil {
 			if c, e := x509.ParseCertificate(b.Bytes); e == nil {
-				data["Certificate"] = Object{"Names": c.DNSNames, "Until": c.NotAfter.Unix(), "Fingerprint": hashText(string(c.Raw)), "Issuer": c.Issuer.CommonName}
+				names := c.DNSNames
+				for _, addr := range c.IPAddresses {
+					names = append(names, addr.String())
+				}
+				data["Certificate"] = Object{"Names": names, "Until": c.NotAfter.Unix(), "Fingerprint": hashText(string(c.Raw)), "Issuer": c.Issuer.CommonName}
 			}
 		}
 	}

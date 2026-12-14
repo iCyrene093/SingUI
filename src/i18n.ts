@@ -24,6 +24,16 @@ const labels: Record<string, string> = {
   测试连接: "Test connection",
   编辑节点: "Edit node",
   "HTTPS 面板地址（含子目录）": "HTTPS URL including base path",
+  "支持域名或 IP 证书。请粘贴完整 HTTPS 地址，IPv6 地址需加方括号。":
+    "Paste the full HTTPS URL. Certificates can cover a domain or an IP address. Enclose IPv6 addresses in brackets.",
+  "使用子节点安装时显示的 HTTPS 地址和 API Key 接入。完整面板可在「面板设置」中创建 API 令牌。":
+    "Use the HTTPS URL and API key shown during node installation. For a full panel, create an API token in Settings.",
+  "TLS 证书即将到期，请检查续期状态。":
+    "TLS certificate expires soon. Check renewal status.",
+  "API 令牌将在 7 天内到期，请及时更换。":
+    "Replace the API token before it expires in 7 days or less.",
+  "端口转发不验证用户，启用即监听。默认监听所有 IPv4 接口，请确认访问范围并避免转发环路。流量遵循路由规则。":
+    "Port forwarding starts without authentication on all IPv4 interfaces by default. Check access and avoid forwarding loops. Traffic follows routing rules.",
   连接成功: "Connected",
   配置: "Configure",
   运维: "Operate",

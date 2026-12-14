@@ -14,14 +14,14 @@ import (
 )
 
 type nodeStatus struct {
-	Revision, Error, Scope, PanelVersion, CoreVersion, Fingerprint  string
-	Until, Checked, LastSuccess, CertificateUntil, Latency, Started int64
-	Users, InboundCount                                             int
-	Metric                                                          Metric
-	Sample                                                          sample
-	History                                                         []int64
-	failures                                                        int
-	since                                                           time.Time
+	Revision, Error, Scope, PanelVersion, CoreVersion, Fingerprint                   string
+	Until, Checked, LastSuccess, CertificateFrom, CertificateUntil, Latency, Started int64
+	Users, InboundCount                                                              int
+	Metric                                                                           Metric
+	Sample                                                                           sample
+	History                                                                          []int64
+	failures                                                                         int
+	since                                                                            time.Time
 }
 
 func (n node) probe(ctx context.Context) (nodeStatus, error) {
@@ -47,7 +47,7 @@ func (n node) probe(ctx context.Context) (nodeStatus, error) {
 			data.Sample.Connections += i.Live
 		}
 	}
-	return nodeStatus{Scope: data.Scope, Until: data.Until, PanelVersion: data.PanelVersion, CoreVersion: data.CoreVersion, Started: data.Started, Users: data.Users, InboundCount: data.InboundCount, Metric: data.Metric, Sample: data.Sample, Fingerprint: reply.Fingerprint, CertificateUntil: reply.CertificateUntil, Latency: reply.Latency}, nil
+	return nodeStatus{Scope: data.Scope, Until: data.Until, PanelVersion: data.PanelVersion, CoreVersion: data.CoreVersion, Started: data.Started, Users: data.Users, InboundCount: data.InboundCount, Metric: data.Metric, Sample: data.Sample, Fingerprint: reply.Fingerprint, CertificateFrom: reply.CertificateFrom, CertificateUntil: reply.CertificateUntil, Latency: reply.Latency}, nil
 }
 
 // Only nodes with a known configuration grant are offered as shortcuts.
@@ -56,7 +56,7 @@ func (p *Panel) workspaces() []Object {
 	list := []Object{}
 	for _, v := range p.nodes {
 		s := p.fleet[v.ID]
-		if v.Enabled && s.Revision == v.revision() && s.Scope == "config" && s.Error == "" && s.Until > time.Now().Unix() {
+		if v.Enabled && s.Revision == v.revision() && s.Scope == "config" && s.Error == "" && (s.Until == 0 || s.Until > time.Now().Unix()) {
 			list = append(list, v.reference())
 		}
 	}
