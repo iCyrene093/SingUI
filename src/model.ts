@@ -105,6 +105,9 @@ export type Grant = {
   Pin: string;
 };
 export type Remote = {
+  Revision: string;
+  Group: string;
+  Notes: string;
   ID: string;
   Name: string;
   URL: string;
@@ -130,6 +133,9 @@ export type Channels = {
 export type State = {
   Channels?: Channels;
   Nodes?: Remote[];
+  Workspaces?: Remote[];
+  NodeVersion?: string;
+  Remote?: Remote;
   TwoFactor?: boolean;
   Tokens?: Grant[];
   Online?: Record<string, number>;
@@ -203,13 +209,35 @@ export const newUser = (inbound = ""): User => ({
   Enabled: true,
   Quota: 0,
 });
+// Capture the selected workspace once. Switching a node reloads the entire
+// document, so an old editor can never apply its draft to a different host.
+const params = new URLSearchParams(location.search);
+export const remoteMode = params.has("node");
+export function workspace(n: Remote) {
+  return (
+    "?node=" +
+    encodeURIComponent(n.ID) +
+    "&rev=" +
+    encodeURIComponent(n.Revision) +
+    "#overview"
+  );
+}
+export function apiPath(path: string) {
+  if (!remoteMode || path === "login" || path === "logout")
+    return "./api/" + path;
+  const id = params.get("node") || "",
+    revision = params.get("rev") || "";
+  if (!/^[\w-]{22}$/.test(id) || !/^[\w-]{16,22}$/.test(revision))
+    throw Error("节点链接无效");
+  return "./api/remote/" + id + "/" + revision + "/" + path;
+}
 export class PortError extends Error {}
 export async function api<T = unknown>(
   url: string,
   body?: unknown,
 ): Promise<T> {
   const r = await fetch(
-    "./api/" + url,
+    apiPath(url),
     body === undefined
       ? {}
       : {

@@ -34,10 +34,12 @@ var assets embed.FS
 var adminName = regexp.MustCompile(`^[\p{L}0-9][\p{L}0-9._-]{2,31}$`)
 
 type Panel struct {
-	relaunch chan struct{}
-	channels channels
-	sending  chan struct{}
-	nodes    []node
+	relaunch    chan struct{}
+	channels    channels
+	sending     chan struct{}
+	nodes       []node
+	fleet       map[string]nodeStatus
+	nodeVersion string
 	security
 	operations
 	tlsDefaults inboundDefaults
@@ -354,7 +356,11 @@ func (p *Panel) api(w http.ResponseWriter, r *http.Request) {
 		case "health":
 			send(w, p.health(hours))
 		case "summary":
-			send(w, p.summaryData(hours))
+			send(w, p.nodeSummary(r, hours))
+		case "user-targets":
+			send(w, p.userTargets())
+		case "fleet":
+			send(w, p.fleetView())
 		case "backup":
 			if p.demo {
 				http.Error(w, "演示模式无法导出数据库", 400)
@@ -373,6 +379,10 @@ func (p *Panel) api(w http.ResponseWriter, r *http.Request) {
 			send(w, snap)
 		case "state", "metrics":
 			s := p.status(hours)
+			if r.Header.Get("Authorization") == "" {
+				s["Workspaces"] = p.workspaces()
+				s["NodeVersion"] = p.nodeVersion
+			}
 			if action == "state" {
 				s["Config"] = p.cfg
 				s["TwoFactor"] = p.Factor.Key != ""
@@ -475,9 +485,14 @@ func (p *Panel) api(w http.ResponseWriter, r *http.Request) {
 	case "password", "username", "enroll", "enable-otp", "disable-otp", "token":
 		p.account(w, r, action)
 		return
-	case "apply":
+	case "apply", "create-user":
 		var c Config
-		if err = decode(r, &c); err == nil {
+		if action == "create-user" {
+			c, err = p.withNewUser(r)
+		} else {
+			err = decode(r, &c)
+		}
+		if err == nil {
 			if c.Version != p.cfg.Version {
 				http.Error(w, "配置已在其他窗口更改，请刷新后重试", 409)
 				return
@@ -542,7 +557,7 @@ func (p *Panel) api(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		p.logs.WriteMessage(sb.LevelError, err.Error())
-		if action == "apply" || action == "restart" {
+		if action == "apply" || action == "create-user" || action == "restart" {
 			p.notify("内核配置操作失败，请查看日志。")
 		}
 		http.Error(w, err.Error(), 400)
@@ -553,6 +568,7 @@ func (p *Panel) api(w http.ResponseWriter, r *http.Request) {
 func (p *Panel) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/{action}", p.api)
+	mux.HandleFunc("/api/remote/{id}/{revision}/{action}", p.remoteAPI)
 	mux.HandleFunc("GET /ws", p.stream)
 	mux.HandleFunc("GET /ready", func(w http.ResponseWriter, r *http.Request) {
 		p.Lock()
@@ -724,6 +740,7 @@ func main() {
 			cancel()
 		}
 	}()
+	go p.watchNodes(ctx)
 	restart := false
 	ticker := time.NewTicker(2 * time.Second)
 	for {

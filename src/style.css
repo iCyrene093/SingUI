@@ -1959,3 +1959,244 @@ aside .brand,
 aside .sidefoot {
   flex-shrink: 0;
 }
+
+.nodePicker {
+  max-height: 65vh;
+  overflow-y: auto;
+  max-width: min(70vw, 340px);
+}
+.nodePicker a,
+.nodePicker b {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.remoteBar {
+  padding: 12px 16px;
+  border-radius: 10px;
+  color: var(--blue);
+  background: var(--tint);
+  margin-bottom: 18px;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.remoteBar span {
+  color: var(--sub);
+  overflow-wrap: anywhere;
+}
+.fleet {
+  overflow-wrap: anywhere;
+}
+.fleetMetrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  padding: 22px 0;
+}
+.fleetMetrics > div {
+  padding: 0 clamp(14px, 2vw, 32px);
+  border-left: 1px solid var(--line);
+}
+.fleetMetrics > div:first-child {
+  border: none;
+}
+.fleetMetrics span {
+  color: var(--sub);
+  font-size: 13px;
+}
+.fleetMetrics svg {
+  color: var(--blue);
+}
+.fleetMetrics b {
+  display: block;
+  font-weight: 580;
+  font-size: clamp(21px, 1.8vw, 27px);
+  margin-top: 10px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.03em;
+}
+.fleetEmpty {
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  padding: 38px 24px 74px;
+  border-top: 1px solid var(--line);
+}
+.fleetEmpty > span {
+  display: grid;
+  place-items: center;
+  background: var(--tint);
+  color: var(--blue);
+  width: 62px;
+  height: 62px;
+  border-radius: 20px;
+  margin: 12px 0 22px;
+}
+.fleetEmpty p {
+  font-size: 14px;
+  color: var(--muted);
+  max-width: 450px;
+  line-height: 1.9;
+  margin: 10px auto 0;
+}
+.fleetTools {
+  padding: 0 24px 20px;
+  color: var(--muted);
+}
+.fleetTools > div:first-child {
+  position: relative;
+  max-width: 100%;
+}
+.fleetTools > div:first-child svg {
+  position: absolute;
+  left: 12px;
+}
+.fleetTools input[type="search"] {
+  padding-left: 36px;
+  width: 236px;
+  max-width: 100%;
+}
+.fleetTools label {
+  flex-direction: row;
+}
+.nodeRow,
+.fleetList > .pad:last-child {
+  border-top: 1px solid var(--line);
+}
+.nodeRow {
+  padding: 24px;
+  display: grid;
+  gap: 16px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.nodeRow h2 {
+  font-size: 16px;
+}
+.nodeRow .tile {
+  width: 38px;
+  height: 38px;
+}
+.nodeName input,
+.fleetTools input[type="checkbox"] {
+  height: 16px;
+  margin: 0 4px 0 0;
+  flex-shrink: 0;
+}
+.nodeName .grow {
+  min-width: min(220px, 100% - 88px);
+}
+.nodeName a.link {
+  display: inline;
+  color: var(--muted);
+}
+.nodeName a.link:hover {
+  color: var(--blue);
+}
+.nodeName a svg {
+  display: inline-block;
+  vertical-align: middle;
+}
+.nodeStats,
+.nodeCert,
+.nodeVerified {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 22px;
+  border-radius: 10px;
+  background: var(--faint);
+  padding: 14px 16px;
+  color: var(--sub);
+  font-size: 13px;
+}
+.nodeStats {
+  justify-content: space-between;
+  font-variant-numeric: tabular-nums;
+}
+.nodeStats b {
+  font-weight: 560;
+  color: var(--text);
+}
+.nodeOps {
+  gap: 12px 18px;
+  color: var(--sub);
+  font-size: 13px;
+}
+.nodeOps button:hover {
+  color: var(--blue);
+}
+.nodeCert code {
+  width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.nodeVerified {
+  background: var(--tint);
+  color: var(--blue);
+}
+.nodeVerified .nodeCert {
+  background: none;
+  padding: 0;
+  width: 100%;
+}
+.bulkNodes {
+  padding: 14px 24px;
+  color: var(--blue);
+  background: var(--tint);
+}
+.nodeDetail {
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+  gap: 14px;
+}
+.probeBars {
+  display: flex;
+  gap: 3px;
+  flex: 1;
+  min-width: 90px;
+}
+.probeBars i {
+  background: var(--green);
+  width: 7px;
+  height: 18px;
+  border-radius: 3px;
+}
+.probeBars .miss {
+  background: #f66;
+}
+@media (max-width: 880px) {
+  .fleetMetrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 20px;
+  }
+  .fleetMetrics > div:nth-child(odd) {
+    border: 0;
+  }
+  .nodeRow {
+    padding: 18px 15px;
+  }
+  .fleetTools {
+    padding: 0 15px 15px;
+  }
+  .fleetTools > div:first-child,
+  .fleetTools input[type="search"] {
+    width: 100%;
+  }
+  .fleetList .pad {
+    padding: 18px 15px;
+  }
+  .fleetList h2 {
+    font-size: 15px;
+  }
+  .fleetList .btn {
+    padding: 0 10px;
+  }
+  .nodeStats {
+    gap: 6px 16px;
+    font-size: 12px;
+  }
+  .bulkNodes {
+    padding: 14px 15px;
+  }
+  .nodeOps {
+    gap: 10px 14px;
+  }
+}

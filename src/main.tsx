@@ -42,6 +42,8 @@ import {
 } from "lucide-react";
 import {
   api,
+  remoteMode,
+  workspace,
   PortError,
   duration,
   newIn,
@@ -190,11 +192,13 @@ function App() {
     [msg, notify] = useState(""),
     [busy, lock] = useState(false),
     [refreshing, spin] = useState(false),
-    [offline, fail] = useState(false);
+    [offline, fail] = useState("");
   const tid = useRef<number>(0),
     current = useRef(0),
     version = useRef(0),
-    working = useRef(false);
+    nodesVersion = useRef<string | undefined>(undefined),
+    working = useRef(false),
+    polling = useRef(false);
   const toast = (str: string) => {
     notify(str);
     clearTimeout(tid.current);
@@ -202,20 +206,48 @@ function App() {
   };
   const load = useCallback(
     async (full = true) => {
+      if (!full && polling.current) return;
+      polling.current = true;
       const seq = ++current.current;
       try {
+        full = full || !version.current;
         let data = await api<State>(
           (full ? "state" : "metrics") + "?hours=" + hours,
         );
-        if (!full && version.current !== data.Version)
+        if (
+          !full &&
+          (version.current !== data.Version ||
+            nodesVersion.current !== data.NodeVersion)
+        ) {
+          full = true;
           data = await api<State>("state?hours=" + hours);
+        }
         if (seq !== current.current) return;
+        if (
+          remoteMode &&
+          (!data.Remote ||
+            !Number.isInteger(data.Version) ||
+            !data.Usage ||
+            !data.Metric ||
+            !Array.isArray(data.Series) ||
+            (full &&
+              (!data.Config ||
+                !Array.isArray(data.Config.Inbounds) ||
+                !Array.isArray(data.Config.Users) ||
+                !Array.isArray(data.Config.Outbounds) ||
+                !Array.isArray(data.Config.Rules) ||
+                !data.Config.DNS)))
+        )
+          throw Error("受管面板状态不完整，请检查节点版本");
         version.current = data.Version;
+        nodesVersion.current = data.NodeVersion;
         set((prev) => ({ ...prev, ...data }));
-        fail(false);
+        fail("");
         auth(null);
       } catch (e) {
-        if (!(e as Error).message.includes("请先登录")) fail(true);
+        if (seq === current.current) fail((e as Error).message || "连接失败");
+      } finally {
+        if (seq === current.current) polling.current = false;
       }
     },
     [hours],
@@ -276,9 +308,14 @@ function App() {
       ?.setAttribute("content", dark ? "#0b0e14" : "#f5f7fb");
   }, [dark]);
   useEffect(() => {
-    document.title = tr(pages[page]) + " · SingUI";
-  }, [page]);
+    document.title =
+      tr(pages[page]) + (s?.Remote ? " · " + s.Remote.Name : "") + " · SingUI";
+  }, [page, s?.Remote?.Name]);
   function go(name: string) {
+    if (remoteMode && name === "节点管理") {
+      location.assign("./#nodes");
+      return;
+    }
     location.hash = slugs[pages.indexOf(name)];
     drawer(false);
     open(null);
@@ -325,6 +362,12 @@ function App() {
       <div className="login">
         <div className="stack">
           <Brand />
+          {remoteMode && (
+            <a className="link" href="./#nodes">
+              返回节点管理
+            </a>
+          )}
+          {offline && <span className="danger">{offline}</span>}
           {offline ? (
             <button className="btn" onClick={() => load()}>
               连接失败，重新连接
@@ -394,7 +437,9 @@ function App() {
                 return (
                   (i < 4 || i === 10 || i === 11 ? 0 : i < 7 ? 1 : 2) === j && (
                     <a
-                      href={"#" + slugs[i]}
+                      href={
+                        remoteMode && i === 10 ? "./#nodes" : "#" + slugs[i]
+                      }
                       key={p}
                       title={tr(p)}
                       aria-current={page === i ? "page" : undefined}
@@ -473,12 +518,26 @@ function App() {
           <div className="relative">
             <button className="row server" onClick={trigger("server")}>
               <Server size={17} />
-              {c.Name}
+              {s.Remote?.Name || c.Name}
               <ChevronDown size={14} />
             </button>
             {popup === "server" && (
-              <div className="dropdown left">
+              <div className="dropdown left nodePicker">
                 <b>{c.Host}</b>
+                {s.Remote && (
+                  <a href="./#overview">
+                    <Server />
+                    {tr("返回本机")}
+                  </a>
+                )}
+                {s.Workspaces?.filter(
+                  (n) => n.Enabled && n.ID !== s.Remote?.ID,
+                ).map((n) => (
+                  <a key={n.ID} href={workspace(n)} title={n.URL}>
+                    <Server />
+                    {n.Name}
+                  </a>
+                ))}
                 <button onClick={() => go("节点管理")}>
                   <Server />
                   {tr("节点管理")}
@@ -569,7 +628,20 @@ function App() {
           </div>
         )}
         <div className="content">
-          {offline && <div className="warning">与面板连接中断，正在重试…</div>}
+          {s.Remote && (
+            <div className="row flexline remoteBar">
+              <Server size={17} />
+              <strong>
+                {tr("远程管理")} · {s.Remote.Name}
+              </strong>
+              <span>{s.Remote.URL}</span>
+              <div className="spacer" />
+              <a className="link" href="./#nodes">
+                {tr("返回节点管理")}
+              </a>
+            </div>
+          )}
+          {offline && <div className="warning">{offline} · 正在重试…</div>}
           <div className="title row">
             <h1>{tr(pages[page])}</h1>
             {page === 0 && (
@@ -634,11 +706,17 @@ function App() {
           ) : page <= 3 ? (
             <Users ui={ui} sub={page === 3} key={page} />
           ) : page <= 6 ? (
-            <NetworkPage ui={ui} page={tr(pages[page])} />
+            <NetworkPage ui={ui} page={pages[page]} />
           ) : page === 8 ? (
             <Logs ui={ui} />
           ) : page === 10 ? (
-            <Nodes ui={ui} />
+            remoteMode ? (
+              <a className="link" href="./#nodes">
+                返回节点管理
+              </a>
+            ) : (
+              <Nodes ui={ui} reload={load} />
+            )
           ) : page === 11 ? (
             <Health ui={ui} />
           ) : (

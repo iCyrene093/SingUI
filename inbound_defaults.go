@@ -14,8 +14,8 @@ type portError string
 func (e portError) Error() string { return string(e) }
 
 type portSuggestion struct {
-	Port     int
-	Occupied bool
+	Port, Random int
+	Occupied     bool
 }
 
 // Only the authenticated editor gets the active panel paths, never key material.
@@ -50,25 +50,22 @@ func (p *Panel) inboundDefaults() inboundDefaults {
 	if p.demo {
 		// The demo never binds host ports.
 		d.Domain, d.Cert, d.Key = "panel.example.org", "/etc/singui/tls/cert.pem", "/etc/singui/tls/key.pem"
-		d.TCP = portSuggestion{Port: 443, Occupied: reserved[443]}
-		if d.TCP.Occupied {
-			d.TCP.Port = 0
-			for n := 0; n < 16; n++ {
-				if port := 10000 + rand.IntN(50000); !reserved[port] {
-					d.TCP.Port = port
-					break
-				}
+		for n := 0; n < 16; n++ {
+			if port := 10000 + rand.IntN(50000); !reserved[port] {
+				d.TCP.Random = port
+				break
 			}
+		}
+		d.TCP.Port, d.TCP.Occupied = 443, reserved[443]
+		if reserved[443] {
+			d.TCP.Port = d.TCP.Random
 		}
 		d.UDP, d.Dual = d.TCP, d.TCP
 		return d
 	}
 	d.TCP = suggestPort("tcp", reserved)
 	d.UDP = suggestPort("udp", reserved)
-	d.Dual = d.TCP
-	if d.UDP.Port != d.TCP.Port {
-		d.Dual = suggestPort("dual", reserved)
-	}
+	d.Dual = suggestPort("dual", reserved)
 	return d
 }
 
@@ -112,20 +109,23 @@ func bindPort(network string, ip net.IP, port int) (int, error) {
 }
 
 func suggestPort(network string, reserved map[int]bool) portSuggestion {
-	occupied := reserved[443]
-	if !occupied {
-		if port, err := bindPort(network, net.IPv6unspecified, 443); err == nil {
-			return portSuggestion{Port: port}
-		} else {
-			occupied = errors.Is(err, syscall.EADDRINUSE)
-		}
+	var result portSuggestion
+	result.Occupied = reserved[443]
+	if !result.Occupied {
+		port, err := bindPort(network, nil, 443)
+		result.Port = port
+		result.Occupied = errors.Is(err, syscall.EADDRINUSE)
 	}
 	for n := 0; n < 16; n++ {
-		if port, err := bindPort(network, net.IPv6unspecified, 0); err == nil && !reserved[port] && port != 443 {
-			return portSuggestion{Port: port, Occupied: occupied}
+		if port, err := bindPort(network, nil, 0); err == nil && !reserved[port] && port != 443 {
+			result.Random = port
+			if result.Port == 0 {
+				result.Port = port
+			}
+			break
 		}
 	}
-	return portSuggestion{}
+	return result
 }
 
 // An enabled inbound has no listener until at least one user is active.

@@ -31,6 +31,7 @@ import {
   download,
   newUser,
   api,
+  apiPath,
   PortError,
   type UI,
   type Dialog,
@@ -46,7 +47,7 @@ function update<T>(list: T[], item: T, index?: number) {
     ? [...list, item]
     : list.map((v, j) => (index === j ? item : v));
 }
-type PortSuggestion = { Port: number; Occupied: boolean };
+type PortSuggestion = { Port: number; Random: number; Occupied: boolean };
 type InboundDefaults = {
   Domain: string;
   Cert: string;
@@ -109,9 +110,12 @@ function InForm({
       : udp
         ? defaults?.UDP
         : defaults?.TCP;
-  const port = suggestion?.Port;
+  const prefers443 = i.Security === "tls" || i.Security === "reality";
+  const port = prefers443 ? suggestion?.Port : suggestion?.Random;
   const portHint =
-    !editing && !manualPort.current && (failed || (defaults && port !== 443))
+    !editing &&
+    !manualPort.current &&
+    (failed || (defaults && (!port || (prefers443 && port !== 443))))
       ? port
         ? `443 ${suggestion?.Occupied ? "已被占用" : "不可用"}，已随机生成端口 ${port}。`
         : "未能获取可用端口，请手动填写。"
@@ -596,13 +600,17 @@ function Share({ u, ui }: { u: User; ui: UI }) {
   const path = "./sub/" + u.Token;
   const url = new URL(
     path,
-    c.BaseURL ? c.BaseURL.replace(/\/$/, "") + "/" : document.baseURI,
+    c.BaseURL
+      ? c.BaseURL.replace(/\/$/, "") + "/"
+      : s.Remote
+        ? s.Remote.URL + "/"
+        : document.baseURI,
   ).href;
   useEffect(() => {
     fetch(
       s.Demo
         ? path + "?format=raw"
-        : "./api/share?id=" + encodeURIComponent(u.ID) + "&format=raw",
+        : apiPath("share?id=" + encodeURIComponent(u.ID) + "&format=raw"),
     )
       .then(async (r) => {
         if (r.ok) put((await r.text()).split("\n"));
@@ -684,9 +692,9 @@ function Share({ u, ui }: { u: User; ui: UI }) {
               type="button"
               onClick={async () => {
                 const r = await fetch(
-                  "./api/share?id=" +
-                    encodeURIComponent(u.ID) +
-                    "&format=singbox",
+                  apiPath(
+                    "share?id=" + encodeURIComponent(u.ID) + "&format=singbox",
+                  ),
                 );
                 if (r.ok) download("sing-box.json", await r.json());
                 else ui.toast("订阅不可用");
@@ -1108,7 +1116,12 @@ export function Dialogs({ ui, d }: { ui: UI; d: Dialog }) {
       break;
     case "confirm":
       save = "确认";
-      body = <p>{d.message}</p>;
+      body = (
+        <p>
+          {s.Remote && <strong>{s.Remote.Name} · </strong>}
+          {d.message}
+        </p>
+      );
       break;
     case "username":
       title = "修改管理员用户名";

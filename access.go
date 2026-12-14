@@ -163,44 +163,83 @@ func (p *Panel) tokenChange(w http.ResponseWriter, f grant, op string) error {
 	send(w, Object{"Key": key, "Tokens": p.grants()})
 	return nil
 }
-func (p *Panel) authorized(r *http.Request, action string) bool {
-	header := r.Header.Get("Authorization")
-	if header == "" {
-		return p.auth(r)
+
+// Keep delegated workspaces and API tokens on the same explicit allowlist.
+// Account, database, other nodes and notification settings require a local session.
+func nodePermission(method, action string) string {
+	switch method {
+	case "GET":
+		switch action {
+		case "summary", "health", "schema":
+			return "monitor"
+		case "state", "config", "logs", "activity", "metrics", "inbound-defaults", "defaults", "share", "user-targets":
+			return "config"
+		}
+	case "POST":
+		switch action {
+		case "restart", "restart-panel", "reset", "running":
+			return "operate"
+		case "apply", "device", "clear-ips", "balance", "route-test", "import-native", "source", "clear", "create-user":
+			return "config"
+		}
 	}
-	key, ok := strings.CutPrefix(header, "Bearer ")
+	return ""
+}
+
+func (p *Panel) requestGrant(r *http.Request) grant {
+	key, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok || p.demo {
-		return false
+		return grant{}
 	}
+	digest := hashText(key)
 	for _, t := range p.Tokens {
 		g := t.Grant
-		if !g.Enabled || g.Until <= time.Now().Unix() || !hmac.Equal([]byte(hashText(key)), []byte(t.Digest)) {
+		if !g.Enabled || g.Until <= time.Now().Unix() || !hmac.Equal([]byte(digest), []byte(t.Digest)) {
 			continue
 		}
 		if g.Pin != "" && (r.TLS == nil || len(r.TLS.PeerCertificates) == 0 || hashText(string(r.TLS.PeerCertificates[0].Raw)) != g.Pin) {
-			return false
+			return grant{}
 		}
-		if r.Method == "GET" {
-			switch action {
-			case "summary", "health", "schema":
-				return true
-			case "state", "config", "logs", "activity", "metrics", "inbound-defaults":
-				return g.Scope == "config"
-			}
-		}
-		if r.Method == "POST" {
-			switch action {
-			case "mcp":
-				return true
-			case "restart", "restart-panel", "reset", "running":
-				return g.Scope == "operate" || g.Scope == "config"
-			case "apply", "device", "clear-ips":
-				return g.Scope == "config"
-			}
-		}
+		return g
+	}
+	return grant{}
+}
+
+func (p *Panel) authorized(r *http.Request, action string) bool {
+	if r.Header.Get("Authorization") == "" {
+		return p.auth(r)
+	}
+	scope := p.requestGrant(r).Scope
+	if scope == "" {
+		return false
+	}
+	if action == "mcp" && r.Method == "POST" {
+		return true
+	}
+	switch nodePermission(r.Method, action) {
+	case "monitor":
+		return true
+	case "operate":
+		return scope == "operate" || scope == "config"
+	case "config":
+		return scope == "config"
 	}
 	return false
 }
+
+const panelVersion = "0.1.1alpha"
+
+func (p *Panel) nodeSummary(r *http.Request, hours int64) Object {
+	g := p.requestGrant(r)
+	data := Object{"Started": p.started, "CoreVersion": p.version, "Users": len(p.cfg.Users), "Metric": p.metric}
+	if r.URL.Query().Get("compact") != "1" {
+		data = p.summaryData(hours)
+	}
+	data["PanelVersion"], data["Scope"], data["Until"] = panelVersion, g.Scope, g.Until
+	data["Sample"], data["InboundCount"] = p.sample(), len(p.cfg.Inbounds)
+	return data
+}
+
 func (p *Panel) summaryData(hours int64) Object {
 	list := []Object{}
 	for _, i := range p.cfg.Inbounds {
@@ -227,7 +266,7 @@ func (p *Panel) mcp(w http.ResponseWriter, r *http.Request) {
 	result := Object{"id": in.ID, "jsonrpc": "2.0"}
 	switch in.Method {
 	case "initialize":
-		result["result"] = Object{"protocolVersion": "2025-06-18", "capabilities": Object{"tools": Object{}}, "serverInfo": Object{"name": "SingUI", "version": "0.1.0alpha"}}
+		result["result"] = Object{"protocolVersion": "2025-06-18", "capabilities": Object{"tools": Object{}}, "serverInfo": Object{"name": "SingUI", "version": panelVersion}}
 	case "ping":
 		result["result"] = Object{}
 	case "tools/list":
@@ -248,7 +287,7 @@ func (p *Panel) mcp(w http.ResponseWriter, r *http.Request) {
 }
 func apiSpec() Object {
 	paths := Object{}
-	for _, v := range []string{"GET summary", "GET health", "GET config", "GET state", "GET logs", "GET activity", "GET metrics", "GET inbound-defaults", "POST reset", "POST restart", "POST restart-panel", "POST running", "POST apply", "POST device", "POST clear-ips", "POST mcp"} {
+	for _, v := range []string{"GET summary", "GET health", "GET config", "GET state", "GET logs", "GET activity", "GET metrics", "GET defaults", "GET share", "GET user-targets", "POST create-user", "GET inbound-defaults", "POST balance", "POST route-test", "POST import-native", "POST source", "POST clear", "POST reset", "POST restart", "POST restart-panel", "POST running", "POST apply", "POST device", "POST clear-ips", "POST mcp"} {
 		m, name, _ := strings.Cut(v, " ")
 		op := Object{"operationId": name, "responses": Object{"200": Object{"description": "OK"}, "401": Object{"description": "Authorization required"}}}
 		if m == "POST" {
@@ -259,5 +298,5 @@ func apiSpec() Object {
 		}
 		paths["/api/"+name] = Object{strings.ToLower(m): op}
 	}
-	return Object{"openapi": "3.1.0", "info": Object{"title": "SingUI", "version": "0.1.0alpha"}, "servers": []Object{{"url": ".."}}, "paths": paths, "components": Object{"securitySchemes": Object{"apiToken": Object{"type": "http", "scheme": "bearer"}}}, "security": []Object{{"apiToken": []string{}}}}
+	return Object{"openapi": "3.1.0", "info": Object{"title": "SingUI", "version": panelVersion}, "servers": []Object{{"url": ".."}}, "paths": paths, "components": Object{"securitySchemes": Object{"apiToken": Object{"type": "http", "scheme": "bearer"}}}, "security": []Object{{"apiToken": []string{}}}}
 }
