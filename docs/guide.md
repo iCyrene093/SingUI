@@ -10,6 +10,8 @@ SingUI 使用 Go、SQLite 和嵌入式 React 界面，运行时无需 Node.js �
 
 ## 安装与升级
 
+安装和升级都使用 [README 中的固定命令](../README.md#一键安装)。脚本从 `main` 分支获取，每次解析最新公开发布的 SingUI 版本（包括预发布版），再下载同一版本的安装包和 SHA-256 清单。需要指定版本时，请从对应 Release 下载安装包。
+
 在终端按提示选择访问方式。
 
 - **域名 HTTPS** 是推荐方式。先将域名 A 记录指向服务器，如有 AAAA 记录也要正确解析。保持公网 TCP 80 可达且空闲，供 Certbot standalone 签发和续期。指定域名即同意 [Let’s Encrypt 服务条款](https://letsencrypt.org/repository/)。此证书保护面板和订阅入口，代理入站的证书需另行配置。
@@ -124,6 +126,10 @@ make build
 `make build` 安装前端依赖，完成类型检查、静态资源打包和 Go 编译。前端开发时可分别运行 `./singui -demo -listen 127.0.0.1:3300` 和 `npm run dev`。
 
 `make release` 还需要 zip、GNU tar 与 gzip。安装包、源码压缩包、离线只读预览和 SHA-256 校验清单会生成在 `release/` 目录。下载 `SingUI-preview.html` 后，直接用浏览器打开即可查看演示数据。
+
+## 发布说明
+
+GitHub Release 正文只记录本次新增、修复和兼容性变化。安装、升级和卸载指引统一维护在 README 和本指南中。发布工作流向对应版本的草稿上传附件，保留草稿正文。
 
 ## 许可
 

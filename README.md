@@ -4,13 +4,15 @@ SingUI 是轻量的 sing-box 单机管理面板，支持流量监控、用户与
 
 ## 一键安装
 
-在 Linux 服务器的交互终端中执行以下命令。需要 curl 和 root、sudo 或 doas 权限。
+在 Linux 服务器的交互终端中执行以下命令即可安装或升级。需要 curl 和 root、sudo 或 doas 权限。
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/iCyrene093/SingUI/v0.0.2alpha/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/iCyrene093/SingUI/main/install.sh | sh
 ```
 
-按提示输入已解析到本机的域名，保持公网 TCP 80 可达且空闲。脚本会自动申请并续期 HTTPS 证书。指定域名即同意 [Let’s Encrypt 服务条款](https://letsencrypt.org/repository/)。
+每次执行都会获取最新安装脚本，并安装最新公开发布的 SingUI（含预发布版）。
+
+首次安装时，按提示输入已解析到本机的域名，保持公网 TCP 80 可达且空闲。脚本会自动申请并续期 HTTPS 证书。指定域名即同意 [Let’s Encrypt 服务条款](https://letsencrypt.org/repository/)。
 
 无域名可回车选择 SSH 转发。**不推荐 IP 直连**，HTTP 明文传输会让密码、会话和配置面临被截获或篡改的风险。
 

@@ -72,12 +72,12 @@ jobs:
           pattern: package-*
           path: release
           merge-multiple: true
-      - name: Upload to the matching draft
+      # Release notes describe changes. Keep installation instructions in README.md.
+      - name: Upload packages without changing release notes
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="v$(node -p 'require("./package.json").version.replace("-alpha", "alpha")')"
-          grep -Fxq "version=$tag" install.sh
           [[ "$GITHUB_REF_TYPE" != tag || "$GITHUB_REF_NAME" == "$tag" ]]
           [[ "$(gh release view "$tag" --json isDraft --jq .isDraft)" == true ]]
           (cd release && sha256sum SingUI-* > SHA256SUMS)
