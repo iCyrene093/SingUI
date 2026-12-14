@@ -54,6 +54,8 @@ import {
   label,
   download,
   newIn,
+  ssCiphers,
+  ssFull,
   newUser,
   type User,
   type Inbound,
@@ -232,6 +234,11 @@ export function Inbounds({ ui, home = false }: { ui: UI; home?: boolean }) {
                     <span className={"badge " + i.Type}>
                       {tr(names[i.Type])}
                     </span>
+                    {i.Type === "shadowsocks" && (
+                      <small className="meta">
+                        {ssCiphers[i.Method] || i.Method}
+                      </small>
+                    )}
                   </td>
                   <td>
                     {i.Port}
@@ -326,6 +333,7 @@ export function Inbounds({ ui, home = false }: { ui: UI; home?: boolean }) {
               {i.Type !== "direct" && (
                 <>
                   <button
+                    disabled={ssFull(i, c.Users)}
                     onClick={() => open({ kind: "user", item: newUser(i.ID) })}
                   >
                     <UserPlus />
@@ -347,6 +355,7 @@ export function Inbounds({ ui, home = false }: { ui: UI; home?: boolean }) {
                       Name: i.Name + "-副本",
                       Private: "",
                       ShortID: "",
+                      SSKey: undefined,
                       Port: 0,
                     },
                   })
@@ -787,6 +796,9 @@ export function NetworkPage({ ui, page }: { ui: UI; page: string }) {
                   {o.server ||
                     (typeof o.address === "string" ? o.address : o.type)}
                   {o.server_port ? ":" + o.server_port : ""}
+                  {o.type === "shadowsocks" &&
+                    typeof o.method === "string" &&
+                    " · " + (ssCiphers[o.method] || o.method)}
                 </small>
               </div>
               {!dns && (

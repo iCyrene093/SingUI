@@ -2200,3 +2200,26 @@ aside .sidefoot {
     gap: 10px 14px;
   }
 }
+
+.ssKey {
+  min-width: 0;
+}
+.ssKey .relative {
+  margin-top: 7px;
+}
+.ssKey input:not([hidden]) {
+  width: 100%;
+  padding-right: 72px;
+  font-family: monospace;
+}
+.ssKey .icon.renew {
+  right: 36px;
+}
+.ssKey .icon {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  translate: 0 -50%;
+  width: 30px;
+  height: 30px;
+}

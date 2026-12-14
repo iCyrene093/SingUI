@@ -19,6 +19,7 @@ import (
 
 type Object = map[string]any
 type Inbound struct {
+	SSKey                                                                                             string `json:",omitempty"`
 	Destination, Network                                                                              string
 	DestinationPort                                                                                   int
 	ID, Name, Type, Listen, Host, Transport, Path, Security, SNI, Cert, Key, Private, ShortID, Method string
@@ -26,6 +27,7 @@ type Inbound struct {
 	Enabled, Vision                                                                                   bool
 }
 type User struct {
+	SSKeys                                  map[string]string `json:",omitempty"`
 	Groups                                  []string
 	Reset                                   Schedule
 	Note, TelegramID                        string
@@ -104,6 +106,9 @@ func (c *Config) prepare() error {
 		}
 	}
 	for _, o := range c.Outbounds {
+		if err := prepareSSOutbound(o); err != nil {
+			return err
+		}
 		tag, _ := o["tag"].(string)
 		if tag == "" || tag == "reject" || tags[tag] {
 			return errors.New("出站 tag 缺失、重复或保留")
@@ -139,8 +144,10 @@ func (c *Config) prepare() error {
 		return errors.New("请指定有效的默认 DNS 解析器")
 	}
 	ids, names, ports := map[string]bool{}, map[string]bool{}, map[int]bool{}
+	inboundTypes := make(map[string]string, len(c.Inbounds))
 	for j := range c.Inbounds {
 		i := &c.Inbounds[j]
+		inboundTypes[i.ID] = i.Type
 		if ports[i.Port] {
 			return portError(fmt.Sprintf("端口 %d 已被其他入站占用，请更换端口。", i.Port))
 		}
@@ -166,8 +173,8 @@ func (c *Config) prepare() error {
 		if i.Vision && (i.Transport != "tcp" || i.Type != "vless" || i.Security == "none") {
 			return errors.New("Vision 需要 VLESS、TCP 和 TLS 或 REALITY")
 		}
-		if i.Type == "shadowsocks" && !slices.Contains([]string{"aes-256-gcm", "aes-128-gcm", "chacha20-ietf-poly1305"}, i.Method) {
-			return errors.New("加密方式无效")
+		if err := i.prepareSS(); err != nil {
+			return err
 		}
 		if i.Security == "reality" {
 			if i.Private == "" {
@@ -201,17 +208,22 @@ func (c *Config) prepare() error {
 		if !validID.MatchString(u.ID) || ids[u.ID] || strings.TrimSpace(u.Name) == "" || names[u.Name] || u.Quota < 0 || u.Quota > 8e9 {
 			return errors.New("请检查用户名、配额与绑定入站，名称不可重复")
 		}
-		if u.Inbounds == nil {
-			u.Inbounds = []string{}
-		}
+		// Normalize imported bindings before assigning per-listener credentials.
+		bindings := make([]string, 0, len(u.Inbounds))
+		seen := make(map[string]bool, len(u.Inbounds))
 		for _, id := range u.Inbounds {
-			if slices.ContainsFunc(c.Inbounds, func(i Inbound) bool { return i.ID == id && i.Type == "direct" }) {
+			switch inboundTypes[id] {
+			case "direct":
 				return errors.New("端口转发不支持用户绑定，请先解绑用户")
-			}
-			if !hasInbound(c.Inbounds, id) {
+			case "":
 				return errors.New("用户绑定的入站不存在")
 			}
+			if !seen[id] {
+				bindings = append(bindings, id)
+				seen[id] = true
+			}
 		}
+		u.Inbounds = bindings
 		if u.Expiry != "" {
 			if _, err := time.Parse("2006-01-02", u.Expiry); err != nil {
 				return errors.New("日期格式无效")
@@ -235,7 +247,7 @@ func (c *Config) prepare() error {
 		keys[u.UUID], keys[u.Password], keys[u.Token] = true, true, true
 		ids[u.ID], names[u.Name] = true, true
 	}
-	return nil
+	return c.prepareSSUsers()
 }
 func hasInbound(in []Inbound, id string) bool {
 	return slices.ContainsFunc(in, func(i Inbound) bool { return i.ID == id })
@@ -260,6 +272,15 @@ func (i Inbound) credentials(u User, server bool) Object {
 		a["name"] = u.Name
 	}
 	switch i.Type {
+	case "shadowsocks":
+		password := u.Password
+		if ssKeySize(i.Method) > 0 {
+			password = u.SSKeys[i.ssKeyID()]
+			if !server && !i.ssSingle() {
+				password = i.SSKey + ":" + password
+			}
+		}
+		a["password"] = password
 	case "vless", "vmess", "tuic":
 		a["uuid"] = u.UUID
 		if i.Type == "tuic" {
@@ -288,6 +309,12 @@ func (i Inbound) inbound(users []Object) Object {
 	a := Object{"type": i.Type, "tag": i.ID, "listen": i.Listen, "listen_port": i.Port, "users": users}
 	if i.Type == "shadowsocks" {
 		a["method"] = i.Method
+		if i.ssSingle() && len(users) == 1 {
+			delete(a, "users")
+			a["password"] = users[0]["password"]
+		} else if i.SSKey != "" {
+			a["password"] = i.SSKey
+		}
 	}
 	if i.Transport != "tcp" && i.Transport != "" {
 		a["transport"] = i.transport()

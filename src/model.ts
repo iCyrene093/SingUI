@@ -17,10 +17,12 @@ export type Inbound = {
   Private: string;
   ShortID: string;
   Method: string;
+  SSKey?: string;
   Enabled: boolean;
   Vision: boolean;
 };
 export type User = {
+  SSKeys?: Record<string, string>;
   Groups?: string[];
   Links?: string[];
   Note?: string;
@@ -179,6 +181,31 @@ export const id = () =>
   Array.from(crypto.getRandomValues(new Uint8Array(16)), (v) =>
     v.toString(16).padStart(2, "0"),
   ).join("");
+export const ssDefault = "2022-blake3-aes-128-gcm";
+export const ssChaCha = "2022-blake3-chacha20-poly1305";
+export const ssCiphers: Record<string, string> = {
+  [ssDefault]: "SS2022 · AES-128-GCM",
+  "2022-blake3-aes-256-gcm": "SS2022 · AES-256-GCM",
+  [ssChaCha]: "SS2022 · ChaCha20-Poly1305",
+  "aes-128-gcm": "aes-128-gcm",
+  "aes-256-gcm": "aes-256-gcm",
+  "chacha20-ietf-poly1305": "chacha20-ietf-poly1305",
+};
+export function ssFull(i: Inbound, users: User[], count = 1, editing?: string) {
+  return (
+    i.Type === "shadowsocks" &&
+    i.Method === ssChaCha &&
+    (count > 1 ||
+      users.some((u) => u.ID !== editing && u.Inbounds.includes(i.ID)))
+  );
+}
+export function ssKeySize(method: string) {
+  return method === ssDefault
+    ? 16
+    : method === ssChaCha || method === "2022-blake3-aes-256-gcm"
+      ? 32
+      : 0;
+}
 export const newIn = (): Inbound => ({
   ID: id(),
   Name: "",
@@ -194,7 +221,7 @@ export const newIn = (): Inbound => ({
   Key: "",
   Private: "",
   ShortID: "",
-  Method: "aes-256-gcm",
+  Method: ssDefault,
   Enabled: true,
   Vision: true,
 });

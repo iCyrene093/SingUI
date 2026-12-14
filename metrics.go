@@ -165,7 +165,7 @@ func (p *Panel) seed() {
 	ts := []string{"vless", "hysteria2", "trojan", "shadowsocks", "vmess"}
 	for j, name := range ns {
 		id := fmt.Sprintf("in-%d", j)
-		i := Inbound{ID: id, Name: name, Type: ts[j], Listen: "::", Port: []int{443, 8443, 2053, 8388, 2087}[j], Transport: "tcp", Security: "tls", Cert: "/etc/singui/tls.crt", Key: "/etc/singui/tls.key", SNI: c.Host, Enabled: true, Method: "aes-256-gcm"}
+		i := Inbound{ID: id, Name: name, Type: ts[j], Listen: "::", Port: []int{443, 8443, 2053, 8388, 2087}[j], Transport: "tcp", Security: "tls", Cert: "/etc/singui/tls.crt", Key: "/etc/singui/tls.key", SNI: c.Host, Enabled: true, Method: ssDefault}
 		if j == 0 {
 			i.Security = "reality"
 			i.Vision = true

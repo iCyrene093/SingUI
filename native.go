@@ -259,6 +259,10 @@ func (c *Config) importInbound(o Object) bool {
 			}
 		}
 	}
+	ssMulti := i.Type == "shadowsocks" && ssKeySize(i.Method) > 0 && !i.ssSingle()
+	if ssMulti {
+		i.SSKey = str(o, "password")
+	}
 	accounts, _ := o["users"].([]any)
 	if i.Type == "direct" {
 		i.Network = str(o, "network")
@@ -281,6 +285,10 @@ func (c *Config) importInbound(o Object) bool {
 			return false
 		}
 		u := User{ID: secret(16), Name: str(a, "name"), UUID: str(a, "uuid"), Password: str(a, "password"), Inbounds: []string{i.ID}, Enabled: true}
+		if ssMulti {
+			u.SSKeys = map[string]string{i.ssKeyID(): u.Password}
+			u.Password = ""
+		}
 		if u.Name == "" {
 			u.Name = str(a, "username")
 		}
@@ -292,6 +300,13 @@ func (c *Config) importInbound(o Object) bool {
 			old := candidate.Users[idx]
 			if slices.Contains(old.Inbounds, i.ID) || u.UUID != "" && old.UUID != u.UUID || u.Password != "" && old.Password != u.Password {
 				return false
+			}
+			if ssMulti {
+				old.SSKeys = maps.Clone(old.SSKeys)
+				if old.SSKeys == nil {
+					old.SSKeys = map[string]string{}
+				}
+				old.SSKeys[i.ssKeyID()] = u.SSKeys[i.ssKeyID()]
 			}
 			old.Inbounds = append(slices.Clone(old.Inbounds), i.ID)
 			candidate.Users[idx] = old

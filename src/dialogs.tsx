@@ -3,7 +3,9 @@ import { ResetFields } from "./ResetFields";
 import {
   useState,
   useEffect,
+  useLayoutEffect,
   useRef,
+  useId,
   type FormEvent,
   type Dispatch,
   type SetStateAction,
@@ -14,6 +16,8 @@ import {
   ArrowRight,
   ChevronRight,
   Copy,
+  Eye,
+  EyeOff,
   Download,
   UserPlus,
   X,
@@ -25,6 +29,11 @@ import { pages } from "./model";
 import { Toggle, Empty, SearchBox } from "./management";
 import {
   names,
+  ssCiphers,
+  ssFull,
+  ssDefault,
+  ssChaCha,
+  ssKeySize,
   matches,
   label,
   available,
@@ -57,12 +66,95 @@ type InboundDefaults = {
   Dual: PortSuggestion;
 };
 
+function CipherSelect({
+  value,
+  set,
+}: {
+  value: string;
+  set: (method: string) => void;
+}) {
+  return (
+    <label>
+      {tr("加密方式")}
+      <select value={value} onChange={(e) => set(e.target.value)}>
+        {Object.entries(ssCiphers).map(([key, name]) => (
+          <option key={key} value={key} title={key}>
+            {name}
+          </option>
+        ))}
+        {value && !Object.hasOwn(ssCiphers, value) && (
+          <option value={value}>{value}</option>
+        )}
+      </select>
+    </label>
+  );
+}
+
+function randomSSKey(method: string) {
+  const bytes = crypto.getRandomValues(new Uint8Array(ssKeySize(method)));
+  return btoa(String.fromCharCode(...bytes));
+}
+
+function SSKeyField({
+  label,
+  method,
+  value,
+  set,
+}: {
+  label: string;
+  method: string;
+  value?: string;
+  set: (v: string) => void;
+}) {
+  const id = useId();
+  const [visible, reveal] = useState(false);
+  // Only seed a missing draft. An empty string means the user cleared the field.
+  useLayoutEffect(() => {
+    if (value === undefined) set(randomSSKey(method));
+  }, [method, value, set]);
+  return (
+    <div className="ssKey">
+      <label htmlFor={id}>{label}</label>
+      <div className="relative">
+        <input
+          id={id}
+          type={visible ? "text" : "password"}
+          autoComplete="new-password"
+          spellCheck={false}
+          value={value || ""}
+          placeholder={tr("留空自动生成")}
+          onChange={(e) => set(e.target.value.trim())}
+        />
+        <button
+          type="button"
+          className="icon"
+          aria-label={tr(visible ? "隐藏密钥" : "显示密钥")}
+          onClick={() => reveal(!visible)}
+        >
+          {visible ? <EyeOff size={16} /> : <Eye size={16} />}
+        </button>
+        <button
+          type="button"
+          className="icon renew"
+          aria-label={tr("重新生成密钥")}
+          title={tr("重新生成密钥")}
+          onClick={() => set(randomSSKey(method))}
+        >
+          <RefreshCw size={15} />
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function InForm({
   targets,
   i,
   change,
   first,
   setFirst,
+  firstKeys,
+  setFirstKeys,
   editing,
   portError,
   clearPortError,
@@ -74,6 +166,8 @@ function InForm({
   change: Dispatch<SetStateAction<Inbound>>;
   first: string;
   setFirst: (s: string) => void;
+  firstKeys: Record<string, string>;
+  setFirstKeys: (keys: Record<string, string>) => void;
   editing: boolean;
 }) {
   const [defaults, suggest] = useState<InboundDefaults>();
@@ -87,6 +181,10 @@ function InForm({
     [i.Security]: i.SNI || undefined,
   });
   const manualPort = useRef(i.Port !== 0);
+  const ssMethod = useRef(i.Type === "shadowsocks" ? i.Method : ssDefault);
+  const ssKeys = useRef<Record<string, string | undefined>>({
+    [i.Method]: i.SSKey,
+  });
   useEffect(() => {
     if (editing) return;
     let active = true;
@@ -165,6 +263,9 @@ function InForm({
     change({
       ...i,
       Type: t,
+      ...(t === "shadowsocks"
+        ? { Method: ssMethod.current, SSKey: ssKeys.current[ssMethod.current] }
+        : {}),
       Network: i.Network || "tcp",
       Listen: t === "direct" && i.Listen === "::" ? "127.0.0.1" : i.Listen,
       Security:
@@ -262,19 +363,40 @@ function InForm({
         </label>
       )}
       {i.Type === "shadowsocks" && (
-        <label>
-          {tr("加密方式")}
-          <select
-            value={i.Method}
-            onChange={(e) => change({ ...i, Method: e.target.value })}
-          >
-            {["aes-256-gcm", "aes-128-gcm", "chacha20-ietf-poly1305"].map(
-              (m) => (
-                <option key={m}>{m}</option>
-              ),
-            )}
-          </select>
-        </label>
+        <>
+          <CipherSelect
+            value={i.Method || ssDefault}
+            set={(Method) => {
+              ssMethod.current = Method;
+              change({ ...i, Method, SSKey: ssKeys.current[Method] });
+            }}
+          />
+          {ssKeySize(i.Method) > 0 && (
+            <>
+              {i.Method !== ssChaCha && (
+                <SSKeyField
+                  key={i.Method}
+                  method={i.Method}
+                  label={tr("服务端密钥")}
+                  value={i.SSKey}
+                  set={(SSKey) => {
+                    ssKeys.current[i.Method] = SSKey;
+                    change((prev) => ({ ...prev, SSKey }));
+                  }}
+                />
+              )}
+              <small className="full hint">
+                {i.Method === ssChaCha
+                  ? tr("ChaCha20 只能绑定一个用户，密钥在用户凭据中管理。")
+                  : tr(
+                      "每个用户单独生成密钥。更改服务端密钥后，所有用户都需更新订阅。",
+                    )}{" "}
+                {i.Method} · {ssKeySize(i.Method)}{" "}
+                {tr("字节，标准 Base64 编码")}
+              </small>
+            </>
+          )}
+        </>
       )}
       {i.Transport !== "tcp" &&
         field(
@@ -387,6 +509,18 @@ function InForm({
           />
         </label>
       )}
+      {!editing &&
+        i.Type === "shadowsocks" &&
+        ssKeySize(i.Method) > 0 &&
+        first.trim() && (
+          <SSKeyField
+            key={i.Method}
+            method={i.Method}
+            label={tr("首个用户密钥")}
+            value={firstKeys[i.Method]}
+            set={(v) => setFirstKeys({ ...firstKeys, [i.Method]: v })}
+          />
+        )}
       <div className="row full between">
         <span>{tr("启用入站")}</span>
         <Toggle
@@ -411,9 +545,15 @@ function UserForm({
 }: {
   legacy: boolean;
   u: User;
-  change: (u: User) => void;
+  change: Dispatch<SetStateAction<User>>;
   c: Config;
 }) {
+  const ssListeners = c.Inbounds.filter(
+    (i) =>
+      i.Type === "shadowsocks" &&
+      ssKeySize(i.Method) > 0 &&
+      u.Inbounds.includes(i.ID),
+  );
   return (
     <div className="fields">
       <label className="full">
@@ -433,6 +573,9 @@ function UserForm({
               <input
                 type="checkbox"
                 checked={u.Inbounds.includes(i.ID)}
+                disabled={
+                  !u.Inbounds.includes(i.ID) && ssFull(i, c.Users, 1, u.ID)
+                }
                 onChange={(e) =>
                   change({
                     ...u,
@@ -443,6 +586,9 @@ function UserForm({
                 }
               />
               {i.Name}
+              {i.Type === "shadowsocks" &&
+                i.Method === ssChaCha &&
+                " · " + tr("单用户")}
             </label>
           ))}
         </div>
@@ -559,7 +705,7 @@ function UserForm({
             />
           </label>
           <label>
-            {tr("密码")}
+            {tr(ssListeners.length ? "其他协议密码" : "密码")}
             <input
               minLength={8}
               value={u.Password}
@@ -567,10 +713,42 @@ function UserForm({
               placeholder="自动生成"
             />
           </label>
+          {ssListeners.map((i) => {
+            const k = i.ID + "/" + i.Method;
+            return (
+              <SSKeyField
+                key={k}
+                method={i.Method}
+                label={
+                  i.Name +
+                  " · SS2022 " +
+                  tr("用户密钥") +
+                  " (" +
+                  ssKeySize(i.Method) +
+                  " B)"
+                }
+                value={u.SSKeys?.[k]}
+                set={(v) =>
+                  change((prev) => ({
+                    ...prev,
+                    SSKeys: { ...prev.SSKeys, [k]: v },
+                  }))
+                }
+              />
+            );
+          })}
           <button
             type="button"
             className="link self"
-            onClick={() => change({ ...u, UUID: "", Password: "", Token: "" })}
+            onClick={() =>
+              change({
+                ...u,
+                UUID: "",
+                Password: "",
+                Token: "",
+                SSKeys: undefined,
+              })
+            }
           >
             <RefreshCw size={14} />
             重新生成凭据与订阅地址
@@ -806,6 +984,7 @@ export function Dialogs({ ui, d }: { ui: UI; d: Dialog }) {
     [u, changeUser] = useState<User>(d.item),
     [r, changeRule] = useState<Rule>(d.item),
     [first, setFirst] = useState(""),
+    [firstKeys, setFirstKeys] = useState<Record<string, string>>({}),
     [raw, put] = useState(JSON.stringify(d.item, null, 2)),
     [error, fail] = useState("");
   const [portError, setPortError] = useState("");
@@ -859,7 +1038,17 @@ export function Dialogs({ ui, d }: { ui: UI; d: Dialog }) {
             Inbounds: update(c.Inbounds, i, ii === -1 ? undefined : ii),
             Users:
               i.Type !== "direct" && first.trim()
-                ? [...c.Users, { ...newUser(i.ID), Name: first.trim() }]
+                ? [
+                    ...c.Users,
+                    {
+                      ...newUser(i.ID),
+                      Name: first.trim(),
+                      SSKeys:
+                        i.Type === "shadowsocks" && ssKeySize(i.Method)
+                          ? { [i.ID + "/" + i.Method]: firstKeys[i.Method] }
+                          : undefined,
+                    },
+                  ]
                 : c.Users,
           });
           break;
@@ -956,6 +1145,8 @@ export function Dialogs({ ui, d }: { ui: UI; d: Dialog }) {
           editing={ii !== -1}
           first={first}
           setFirst={setFirst}
+          firstKeys={firstKeys}
+          setFirstKeys={setFirstKeys}
         />
       );
       break;
@@ -991,6 +1182,7 @@ export function Dialogs({ ui, d }: { ui: UI; d: Dialog }) {
           <button
             className="btn primary self"
             type="button"
+            disabled={ssFull(i, c.Users)}
             onClick={() => open({ kind: "user", item: newUser(i.ID) })}
           >
             <UserPlus />
@@ -1300,7 +1492,7 @@ function EndpointForm({
         )[t] || 443;
       if (["trojan", "tuic", "anytls", "hysteria2"].includes(t))
         a.tls = { enabled: true };
-      if (t === "shadowsocks") a.method = "aes-256-gcm";
+      if (t === "shadowsocks") a.method = ssDefault;
     }
     put(JSON.stringify(a, null, 2));
   }
@@ -1326,6 +1518,7 @@ function EndpointForm({
       />
     </label>
   );
+  const method = String(o?.method || ssDefault);
   const t = o?.type || "",
     group = ["selector", "urltest"].includes(t),
     tls = o?.tls as { enabled?: boolean; server_name?: string } | undefined;
@@ -1386,7 +1579,9 @@ function EndpointForm({
           {["vless", "vmess", "tuic"].includes(t) &&
             field("uuid", "UUID", true)}
           {["http", "socks"].includes(t) && field("username", "用户名")}
-          {t === "shadowsocks" && field("method", "加密方式", true)}
+          {t === "shadowsocks" && (
+            <CipherSelect value={method} set={(method) => data({ method })} />
+          )}
           {!dns &&
             !group &&
             !["vless", "vmess"].includes(t) &&
@@ -1396,6 +1591,16 @@ function EndpointForm({
               !["http", "socks"].includes(t),
               "password",
             )}
+          {t === "shadowsocks" && !!ssKeySize(method) && (
+            <small className="full hint">
+              {method} · {ssKeySize(method)} {tr("字节，标准 Base64 编码")}。
+              {tr(
+                o.method === ssChaCha
+                  ? "请填写单用户密钥。"
+                  : "多用户服务请填写「服务端密钥:用户密钥」，单用户服务只填一段密钥。",
+              )}
+            </small>
+          )}
           {!dns && !group && (
             <label>
               {tr("前置出站")}

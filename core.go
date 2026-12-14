@@ -45,14 +45,24 @@ type counter struct {
 	up, down, live atomic.Int64
 }
 type tracker struct {
-	outs   map[string]*counter
-	limits map[string]int
-	users  map[string]*counter
-	ins    map[string]*counter
+	// SS2022 ChaCha20 has a single PSK and emits no username in connection metadata.
+	singleUsers map[string]string
+	outs        map[string]*counter
+	limits      map[string]int
+	users       map[string]*counter
+	ins         map[string]*counter
+}
+
+func (t *tracker) userName(inbound, user string) string {
+	if user == "" {
+		return t.singleUsers[inbound]
+	}
+	return user
 }
 
 func (t *tracker) open(m adapter.InboundContext, o adapter.Outbound) ([]*atomic.Int64, []*atomic.Int64, func()) {
-	u, i := t.users[m.User], t.ins[m.Inbound]
+	name := t.userName(m.Inbound, m.User)
+	u, i := t.users[name], t.ins[m.Inbound]
 	if i == nil {
 		return nil, nil, func() {}
 	}
@@ -60,7 +70,7 @@ func (t *tracker) open(m adapter.InboundContext, o adapter.Outbound) ([]*atomic.
 	up, down := []*atomic.Int64{&i.up}, []*atomic.Int64{&i.down}
 	if u != nil {
 		var ok bool
-		leave, ok = u.join(m.Source.Addr.String(), t.limits[m.User], m.Inbound)
+		leave, ok = u.join(m.Source.Addr.String(), t.limits[name], m.Inbound)
 		if !ok {
 			return nil, nil, nil
 		}
@@ -95,14 +105,18 @@ type tracked struct {
 	done func()
 }
 
-func (c *tracked) Close() error { c.done(); return c.ExtendedConn.Close() }
+// Keep the core's buffer sizing and protocol overhead visible through our
+// accounting wrappers, including the extra space required by SS2022 replies.
+func (c *tracked) Upstream() any { return c.ExtendedConn }
+func (c *tracked) Close() error  { c.done(); return c.ExtendedConn.Close() }
 
 type packet struct {
 	N.PacketConn
 	done func()
 }
 
-func (c *packet) Close() error { c.done(); return c.PacketConn.Close() }
+func (c *packet) Upstream() any { return c.PacketConn }
+func (c *packet) Close() error  { c.done(); return c.PacketConn.Close() }
 func (t *tracker) RoutedConnection(_ context.Context, c net.Conn, m adapter.InboundContext, _ adapter.Rule, o adapter.Outbound) net.Conn {
 	u, d, finish := t.open(m, o)
 	if finish == nil {
@@ -144,8 +158,27 @@ func (p *Panel) build(c Config) (coreService, error) {
 	b.Router().AppendTracker(&t)
 	return b, nil
 }
+func (c Config) singleUserBindings() map[string]string {
+	bindings := map[string]string{}
+	for _, i := range c.Inbounds {
+		if i.ssSingle() {
+			bindings[i.ID] = ""
+		}
+	}
+	if len(bindings) != 0 {
+		for _, u := range c.Users {
+			for _, id := range u.Inbounds {
+				if _, single := bindings[id]; single {
+					bindings[id] = u.Name
+				}
+			}
+		}
+	}
+	return bindings
+}
+
 func (p *Panel) makeTracker(c Config) tracker {
-	t := tracker{map[string]*counter{}, map[string]int{}, map[string]*counter{}, map[string]*counter{}}
+	t := tracker{outs: map[string]*counter{}, limits: map[string]int{}, users: map[string]*counter{}, ins: map[string]*counter{}, singleUsers: c.singleUserBindings()}
 	for _, tag := range c.outTags() {
 		t.outs[tag] = p.meter("out:" + tag)
 	}
@@ -241,7 +274,8 @@ func (p *Panel) apply(c Config) error {
 			}
 			return ids
 		}
-		if bytes.Equal(old, next) && maps.Equal(userIDs(c), userIDs(p.cfg)) {
+		if bytes.Equal(old, next) && maps.Equal(userIDs(c), userIDs(p.cfg)) &&
+			maps.Equal(c.singleUserBindings(), p.cfg.singleUserBindings()) {
 			compiled := c.allowedSet(p.usage)
 			if err = p.storePeriods(c, time.Now(), true); err != nil {
 				return err

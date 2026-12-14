@@ -57,6 +57,11 @@ func uri(a Object) string {
 	case "http", "socks":
 		cred = url.UserPassword(a["username"].(string), a["password"].(string))
 	case "shadowsocks":
+		if ssKeySize(str(a, "method")) != 0 {
+			// SIP002 requires plain, percent-encoded userinfo for AEAD-2022.
+			authority := str(a, "method") + ":" + url.QueryEscape(str(a, "password")) + "@" + net.JoinHostPort(host, port)
+			return (&url.URL{Scheme: "ss", Opaque: "//" + authority, Fragment: str(a, "tag")}).String()
+		}
 		typ = "ss"
 		cred = url.User(base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprint(a["method"], ":", a["password"]))))
 	case "vmess":

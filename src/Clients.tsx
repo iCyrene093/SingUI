@@ -8,6 +8,7 @@ import {
   api,
   bytes,
   newUser,
+  ssFull,
 } from "./model";
 import { ArrowUp, ArrowDown, Trash2, Pencil, X } from "lucide-react";
 const changeList = (list: string[] = [], value: string, add: boolean) =>
@@ -30,6 +31,16 @@ export function UserTools({ ui, rows }: { ui: UI; rows: User[] }) {
     [batch, write] = useState(""),
     [assign, bind] = useState("");
   const selected = new Set(rows.map((u) => u.ID));
+  const newNames = batch
+    .split("\n")
+    .map((v) => v.trim())
+    .filter(Boolean);
+  const attachBlocked =
+    op === "attach" &&
+    c.Inbounds.some((i) => i.ID === value && ssFull(i, c.Users, rows.length));
+  const batchBlocked = c.Inbounds.some(
+    (i) => i.ID === assign && ssFull(i, c.Users, newNames.length),
+  );
   const ops: Record<string, string> = {
     enable: "启用",
     disable: "停用",
@@ -173,7 +184,7 @@ export function UserTools({ ui, rows }: { ui: UI; rows: User[] }) {
           className="row flexline"
           onSubmit={(e) => {
             e.preventDefault();
-            run();
+            if (!attachBlocked) run();
           }}
         >
           <strong>已选 {rows.length} 人</strong>
@@ -201,7 +212,13 @@ export function UserTools({ ui, rows }: { ui: UI; rows: User[] }) {
               {["add", "remove"].includes(op)
                 ? groups.map((g) => <option key={g}>{g}</option>)
                 : c.Inbounds.filter((i) => i.Type !== "direct").map((i) => (
-                    <option key={i.ID} value={i.ID}>
+                    <option
+                      key={i.ID}
+                      value={i.ID}
+                      disabled={
+                        op === "attach" && ssFull(i, c.Users, rows.length)
+                      }
+                    >
                       {i.Name}
                     </option>
                   ))}
@@ -218,7 +235,10 @@ export function UserTools({ ui, rows }: { ui: UI; rows: User[] }) {
               onChange={(e) => input(e.target.value)}
             />
           )}
-          <button className="btn primary">执行</button>
+          <button className="btn primary" disabled={attachBlocked}>
+            执行
+          </button>
+          {attachBlocked && <small>{tr("ChaCha20 只能绑定一个用户。")}</small>}
         </form>
       )}
       <details>
@@ -264,30 +284,31 @@ export function UserTools({ ui, rows }: { ui: UI; rows: User[] }) {
             <select value={assign} onChange={(e) => bind(e.target.value)}>
               <option value="">暂不绑定</option>
               {c.Inbounds.filter((i) => i.Type !== "direct").map((i) => (
-                <option key={i.ID} value={i.ID}>
+                <option
+                  key={i.ID}
+                  value={i.ID}
+                  disabled={ssFull(i, c.Users, newNames.length)}
+                >
                   {i.Name}
                 </option>
               ))}
             </select>
             <button
               className="btn"
-              disabled={!batch.trim()}
+              disabled={!newNames.length || batchBlocked}
               onClick={() =>
                 add(
-                  batch
-                    .split("\n")
-                    .map((v) => v.trim())
-                    .filter(Boolean)
-                    .map((Name) => ({
-                      ...newUser(assign),
-                      Name,
-                      Groups: group ? [group] : [],
-                    })),
+                  newNames.map((Name) => ({
+                    ...newUser(assign),
+                    Name,
+                    Groups: group ? [group] : [],
+                  })),
                 )
               }
             >
               批量添加{group ? "到 " + group : ""}
             </button>
+            {batchBlocked && <small>{tr("ChaCha20 只能绑定一个用户。")}</small>}
             <label className="btn">
               导入 JSON
               <input

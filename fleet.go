@@ -254,8 +254,10 @@ func (p *Panel) remoteAPI(w http.ResponseWriter, r *http.Request) {
 // to download each server's existing credentials or private keys.
 func (p *Panel) userTargets() Object {
 	list := []Object{}
+	// Paused accounts also reserve the single-user listener.
+	bound := boundInbounds(p.cfg.Users, func(User) bool { return true })
 	for _, i := range p.cfg.Inbounds {
-		if i.Enabled && i.Type != "direct" {
+		if i.Enabled && i.Type != "direct" && !(i.ssSingle() && bound[i.ID]) {
 			list = append(list, Object{"ID": i.ID, "Name": i.Name, "Type": i.Type, "Port": i.Port})
 		}
 	}

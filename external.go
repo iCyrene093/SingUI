@@ -263,12 +263,13 @@ func (x *externalCore) subscribe(ctx context.Context, ready chan<- error) {
 				if meta == nil || a != nil {
 					continue
 				}
-				a = &connectionUsage{u: x.tracker.users[meta.User], i: x.tracker.ins[meta.Inbound], o: x.tracker.outs[meta.Outbound]}
+				name := x.tracker.userName(meta.Inbound, meta.User)
+				a = &connectionUsage{u: x.tracker.users[name], i: x.tracker.ins[meta.Inbound], o: x.tracker.outs[meta.Outbound]}
 				a.charge(meta.UplinkTotal, meta.DownlinkTotal)
 				if meta.ClosedAt == 0 {
 					if a.u != nil && a.i != nil {
 						var ok bool
-						a.leave, ok = a.u.join(meta.Source, x.tracker.limits[meta.User], meta.Inbound)
+						a.leave, ok = a.u.join(meta.Source, x.tracker.limits[name], meta.Inbound)
 						if !ok {
 							end, stop := context.WithTimeout(ctx, 2*time.Second)
 							_, e := client.CloseConnection(end, &daemon.CloseConnectionRequest{Id: event.Id})
