@@ -45,7 +45,7 @@ type Panel struct {
 	tlsDefaults inboundDefaults
 	sync.Mutex
 	db                             *sql.DB
-	demo                           bool
+	demo, managed                  bool
 	clientKeyFile                  string
 	admin                          string
 	hash                           []byte
@@ -112,7 +112,7 @@ func newPanel(path string, demo bool, binary, prefix, domain string, seed ...str
 			db.Close()
 		}
 	}()
-	p := &Panel{binary: binary, version: version, prefix: prefix, db: db, demo: demo, admin: "admin", sessions: map[string]time.Time{}, attempts: map[string][]time.Time{}, cfg: initial(), counts: map[string]*counter{}, usage: map[string]int64{}, uploaded: map[string]int64{}}
+	p := &Panel{binary: binary, version: version, prefix: prefix, db: db, demo: demo, managed: !demo && installed(), admin: "admin", sessions: map[string]time.Time{}, attempts: map[string][]time.Time{}, cfg: initial(), counts: map[string]*counter{}, usage: map[string]int64{}, uploaded: map[string]int64{}}
 	p.initLedger()
 	if domain != "" {
 		p.cfg.Host = domain
@@ -337,6 +337,16 @@ func (p *Panel) api(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "请先登录", 401)
 		return
 	}
+	if action == "panel-update" || action == "panel-check" {
+		if p.demo {
+			http.Error(w, "演示模式不支持在线更新", 403)
+			return
+		}
+		p.Unlock()
+		defer p.Lock()
+		panelUpdateAPI(w, r, action, panelVersion, p.managed)
+		return
+	}
 	if r.Method == "GET" {
 		hours, _ := strconv.ParseInt(r.URL.Query().Get("hours"), 10, 64)
 		if hours != 1 && hours != 168 {
@@ -380,6 +390,7 @@ func (p *Panel) api(w http.ResponseWriter, r *http.Request) {
 			send(w, snap)
 		case "state", "metrics":
 			s := p.status(hours)
+			s["PanelVersion"] = panelVersion
 			if r.Header.Get("Authorization") == "" {
 				s["Workspaces"] = p.workspaces()
 				s["NodeVersion"] = p.nodeVersion
@@ -628,8 +639,17 @@ func main() {
 	export := flag.Bool("export-config", false, "export standalone configuration from the stopped database")
 	backup := flag.String("backup", "", "export database to a new file")
 	restore := flag.String("restore", "", "import backup into an empty database")
+	updater := flag.Bool("update-service", false, "serve local requests to install verified SingUI releases")
+	showVersion := flag.Bool("panel-version", false, "print the SingUI version")
 	flag.Parse()
 	syscall.Umask(0077)
+	if *showVersion {
+		fmt.Println(panelVersion)
+		return
+	}
+	if *updater {
+		log.Fatal(runUpdater())
+	}
 	if *backup != "" || *restore != "" {
 		file := *backup
 		if file == "" {

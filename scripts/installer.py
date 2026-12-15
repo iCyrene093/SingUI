@@ -33,6 +33,8 @@ BACKUPS = Path("/var/backups/singui")
 UNINSTALL = Path("/usr/local/sbin/singui-uninstall")
 KEY_COMMAND = Path("/usr/local/sbin/singui-apikey")
 NODE_KEY = ETC / "node-key.json"
+UPDATER = "singui-update"
+UPDATE_SOCKET = Path("/run/singui-update.sock")
 LIVE = Path("/etc/letsencrypt/live")
 TLS_SOURCE = ETC / "tls-source.json"
 HOOK = Path("/etc/letsencrypt/renewal-hooks/deploy/90-singui")
@@ -271,6 +273,21 @@ def reload_services():
 
 def write_service(name, command, work, bootstrap=False):
     path = service_path(name)
+    updater = name == UPDATER
+    identity = "root" if updater else "singui"
+    if INIT == "systemd" and updater:
+        atomic(path, """[Unit]
+Description=SingUI local update service
+After=network.target
+[Service]
+ExecStart=/opt/singui/current/singui -update-service
+Restart=on-failure
+RestartSec=5
+UMask=0077
+[Install]
+WantedBy=multi-user.target
+""", 0o644)
+        return
     if INIT == "systemd":
         env = "EnvironmentFile=-/etc/singui/bootstrap" if bootstrap else ""
         data = f"""[Unit]
@@ -310,7 +327,7 @@ WantedBy=multi-user.target
         data = f"""#!/sbin/openrc-run
 command="{command[0]}"
 command_args="{" ".join(map(str, command[1:]))}"
-command_user="singui:singui"
+command_user="{identity}:{identity}"
 directory="{work}"
 command_background=true
 pidfile="/run/{name}.pid"
@@ -322,7 +339,7 @@ depend() {{ need net; }}
 set -e
 cd {work}
 {env}
-exec chpst -u singui:singui {cmd}
+exec chpst -u {identity}:{identity} {cmd}
 """
     else:
         data = f"""#!/bin/sh
@@ -338,8 +355,8 @@ set -e
 pid=/run/{name}.pid
 {env}
 case "$1" in
- start) start-stop-daemon --start --oknodo --background --make-pidfile --pidfile "$pid" --chuid singui:singui --chdir {work} --startas {command[0]} -- {" ".join(map(str, command[1:]))} ;;
- stop) start-stop-daemon --stop --oknodo --retry TERM/25/KILL/5 --remove-pidfile --pidfile "$pid" --user singui ;;
+ start) start-stop-daemon --start --oknodo --background --make-pidfile --pidfile "$pid" --chuid {identity}:{identity} --chdir {work} --startas {command[0]} -- {" ".join(map(str, command[1:]))} ;;
+ stop) start-stop-daemon --stop --oknodo --retry TERM/25/KILL/5 --remove-pidfile --pidfile "$pid" --user {identity} ;;
  restart) "$0" stop; "$0" start ;;
  status) start-stop-daemon --status --pidfile "$pid" --user singui ;;
  *) exit 2 ;;
@@ -977,6 +994,12 @@ def manage_node_key(action):
 def install(args):
     global ORIGINAL, STANDALONE, KEEP
     upgrade = RECORD.is_file()
+    target = os.environ.get("SINGUI_UPDATE_TARGET", "")
+    if target:
+        if (not upgrade or not META.is_file()
+                or output(CURRENT / "singui", "-panel-version") != os.environ.get("SINGUI_UPDATE_FROM")
+                or output(ROOT / "singui", "-panel-version") != target):
+            fail("更新版本或安装记录不匹配，已取消。")
     previous = None
     meta = {}
     if upgrade:
@@ -996,6 +1019,9 @@ def install(args):
             fail("升级只复用现有版本和数据库，不能覆盖导入。")
     elif any(p.exists() for p in [DATA / "singui.db", CURRENT, service_path("singui"), UNINSTALL, META]):
         fail("发现其他 SingUI 安装，拒绝覆盖。")
+    previous_updater = save_service(UPDATER)
+    if previous_updater is not None and not meta.get("updater"):
+        fail("更新服务名称已被其他服务占用。")
     ensure("curl")
     client = args.client_only or args.role == "client-only"
     if upgrade:
@@ -1067,6 +1093,7 @@ def install(args):
             "manifest_sha256": digest(Path(backup) / "manifest.json"),
         }
     meta["client_only"] = client
+    meta["updater"] = True
     if core and not args.core_version:
         # Use the verified snapshot where possible, even if a package upgrade races installation.
         source = Path(meta["backup"]) / "00000000" if not upgrade else core
@@ -1143,6 +1170,7 @@ def install(args):
                 old_key = key_file.read_bytes()
     if seed:
         cmd.extend(["-seed", CURRENT / "import.json"])
+    updater_changed = False
     takeover = False
     switched = False
     try:
@@ -1161,6 +1189,24 @@ def install(args):
         service("singui", "enable")
         service("singui", "restart" if old_active else "start")
         ready(host, port, prefix, mode)
+        # An in-panel upgrade runs inside the update service. It will exec
+        # the new binary itself after the installer exits.
+        if not target:
+            active_updater = status(UPDATER)[0] if previous_updater else False
+            updater_changed = True
+            write_service(UPDATER, [CURRENT / "singui", "-update-service"], "/")
+            reload_services()
+            service(UPDATER, "enable")
+            service(UPDATER, "restart" if active_updater else "start")
+            for _ in range(50):
+                if UPDATE_SOCKET.is_socket():
+                    with contextlib.suppress(OSError), socket.socket(socket.AF_UNIX) as test:
+                        test.settimeout(1)
+                        test.connect(str(UPDATE_SOCKET))
+                        break
+                time.sleep(.1)
+            else:
+                fail("更新服务未能启动。")
         if seed:
             # Once imported, future restarts rely exclusively on the database.
             write_service("singui", cmd[:-2], DATA, True)
@@ -1178,6 +1224,14 @@ exec python3 -I /opt/singui/current/installer.py apikey "$@"
         address = host if mode == "https" else ("ip:" + host if mode == "ip" else "")
         atomic(RECORD, f"{port} {prefix} {address}\n")
     except BaseException:
+        if updater_changed:
+            service(UPDATER, "stop", False)
+            unlink(UPDATE_SOCKET)
+            if previous_updater:
+                atomic(service_path(UPDATER), previous_updater, 0o644 if INIT == "systemd" else 0o755)
+            else:
+                service(UPDATER, "disable", False)
+                unlink(service_path(UPDATER))
         if switched:
             service("singui", "stop", False)
             if api_key:
@@ -1198,6 +1252,8 @@ exec python3 -I /opt/singui/current/installer.py apikey "$@"
             reload_services()
             if old_active:
                 service("singui", "start", False)
+            if updater_changed and previous_updater and active_updater:
+                service(UPDATER, "start", False)
         if takeover:
             original_state({"active": active, "enabled": enabled})
         if not upgrade and DATA.exists():
@@ -1361,6 +1417,9 @@ def uninstall(args):
                     fail("独立服务启动失败")
         if panel_enabled:
             service("singui", "disable")
+        if meta.get("updater"):
+            service(UPDATER, "stop", False)
+            service(UPDATER, "disable")
         if TLS_SOURCE.is_file() or (ETC / "lineage").is_file():
             disable_renewal()
     except BaseException:
@@ -1380,8 +1439,14 @@ def uninstall(args):
             service("singui", "enable", False)
         if panel_active:
             service("singui", "start", False)
+        if meta.get("updater"):
+            service(UPDATER, "enable", False)
+            service(UPDATER, "start", False)
         raise
     unlink(service_path("singui"))
+    if meta.get("updater"):
+        unlink(service_path(UPDATER))
+        unlink(UPDATE_SOCKET)
     reload_services()
     unlink(UNINSTALL)
     if meta.get("client_only"):

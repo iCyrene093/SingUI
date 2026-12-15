@@ -1,3 +1,4 @@
+import { PanelUpdate } from "./PanelUpdate";
 import { tr } from "./i18n";
 import {
   ActivityView,
@@ -1008,22 +1009,16 @@ export function System({ ui, core }: { ui: UI; core: boolean }) {
           </small>
           <pre>{raw}</pre>
         </section>
+        <PanelUpdate ui={ui} />
         <ImportCore ui={ui} />
         <section className="card pad stack">
-          <h2>面板与内核维护</h2>
+          <h2>{tr("面板与内核维护")}</h2>
           <small>
-            升级由服务器管理员在终端执行。默认保留本机内核，指定 --core-version
-            latest 可同时升级内核。
+            面板更新保留当前 sing-box
+            版本。如需同时更新内核，请在终端运行安装脚本并指定 --core-version
+            latest。
           </small>
           <div className="row flexline">
-            <a
-              className="btn"
-              href="https://github.com/iCyrene093/SingUI/releases/latest"
-              target="_blank"
-              rel="noreferrer"
-            >
-              查看最新发行版
-            </a>
             <a
               className="btn"
               href="https://github.com/SagerNet/sing-box/releases"
@@ -1114,6 +1109,7 @@ export function System({ ui, core }: { ui: UI; core: boolean }) {
           {tr("保存设置")}
         </button>
       </form>
+      <PanelUpdate ui={ui} />
       {!s.Remote && (
         <>
           {s.Channels && (

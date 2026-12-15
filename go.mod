@@ -9,6 +9,7 @@ require (
 	github.com/sagernet/sing v0.9.7-0.20261206004712-46da6330808e
 	github.com/sagernet/sing-box v1.14.9
 	github.com/sagernet/sing-tun v0.9.7-0.20261210153310-9920e8469dfc
+	golang.org/x/mod v0.38.0
 	google.golang.org/grpc v1.79.1
 )
 
@@ -67,7 +68,6 @@ require (
 	go4.org/netipx v0.0.0-20231129151722-fdeea329fbba // indirect
 	golang.org/x/crypto v0.55.0
 	golang.org/x/exp v0.0.0-20260410095643-746e56fc9e2f // indirect
-	golang.org/x/mod v0.38.0 // indirect
 	golang.org/x/net v0.58.0
 	golang.org/x/sync v0.22.0 // indirect
 	golang.org/x/sys v0.49.0 // indirect

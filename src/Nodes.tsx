@@ -1,3 +1,4 @@
+import { PanelUpdate } from "./PanelUpdate";
 import { Provision, eachNode } from "./Provision";
 import { tr } from "./i18n";
 import { useState, useEffect, useRef } from "react";
@@ -1067,6 +1068,17 @@ export function Nodes({ ui, reload }: { ui: UI; reload: () => Promise<void> }) {
                     >
                       {results[n.ID]}
                     </small>
+                  )}
+                  {open && n.Enabled && (
+                    <PanelUpdate
+                      key={n.Revision}
+                      node={n}
+                      ui={ui}
+                      canInstall={ok && s.Scope === "config"}
+                      onFinish={() =>
+                        void probe(n).catch((e) => ui.toast(e.message))
+                      }
+                    />
                   )}
                   {ok && open && <NodeDetail node={n} status={s} />}
                 </article>

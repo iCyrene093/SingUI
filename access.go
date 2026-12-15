@@ -171,7 +171,7 @@ func nodePermission(method, action string) string {
 	switch method {
 	case "GET":
 		switch action {
-		case "summary", "health", "schema":
+		case "summary", "health", "schema", "panel-check", "panel-update":
 			return "monitor"
 		case "state", "config", "logs", "activity", "metrics", "inbound-defaults", "defaults", "share", "user-targets":
 			return "config"
@@ -180,7 +180,7 @@ func nodePermission(method, action string) string {
 		switch action {
 		case "restart", "restart-panel", "reset", "running":
 			return "operate"
-		case "apply", "device", "clear-ips", "balance", "route-test", "import-native", "source", "clear", "create-user":
+		case "panel-update", "apply", "device", "clear-ips", "balance", "route-test", "import-native", "source", "clear", "create-user":
 			return "config"
 		}
 	}
@@ -259,7 +259,7 @@ func (p *Panel) authorized(r *http.Request, action string) bool {
 	return false
 }
 
-const panelVersion = "0.2.0alpha"
+const panelVersion = "0.2.1alpha"
 
 func (p *Panel) nodeSummary(r *http.Request, hours int64) Object {
 	g := p.requestGrant(r)
@@ -319,16 +319,23 @@ func (p *Panel) mcp(w http.ResponseWriter, r *http.Request) {
 }
 func apiSpec() Object {
 	paths := Object{}
-	for _, v := range []string{"GET summary", "GET health", "GET config", "GET state", "GET logs", "GET activity", "GET metrics", "GET defaults", "GET share", "GET user-targets", "POST create-user", "GET inbound-defaults", "POST balance", "POST route-test", "POST import-native", "POST source", "POST clear", "POST reset", "POST restart", "POST restart-panel", "POST running", "POST apply", "POST device", "POST clear-ips", "POST mcp"} {
+	for _, v := range []string{"GET panel-check", "GET panel-update", "POST panel-update", "GET summary", "GET health", "GET config", "GET state", "GET logs", "GET activity", "GET metrics", "GET defaults", "GET share", "GET user-targets", "POST create-user", "GET inbound-defaults", "POST balance", "POST route-test", "POST import-native", "POST source", "POST clear", "POST reset", "POST restart", "POST restart-panel", "POST running", "POST apply", "POST device", "POST clear-ips", "POST mcp"} {
 		m, name, _ := strings.Cut(v, " ")
 		op := Object{"operationId": name, "responses": Object{"200": Object{"description": "OK"}, "401": Object{"description": "Authorization required"}}}
+		if name == "panel-update" && m == "GET" {
+			op["operationId"] = "panel-update-status"
+		}
 		if m == "POST" {
 			op["requestBody"] = Object{"content": Object{"application/json": Object{"schema": Object{"type": "object"}}}}
 			if name != "mcp" {
 				op["parameters"] = []Object{{"in": "header", "name": "X-SingUI", "required": true, "schema": Object{"type": "string", "enum": []string{"1"}}}}
 			}
 		}
-		paths["/api/"+name] = Object{strings.ToLower(m): op}
+		path := "/api/" + name
+		if paths[path] == nil {
+			paths[path] = Object{}
+		}
+		paths[path].(Object)[strings.ToLower(m)] = op
 	}
 	return Object{"openapi": "3.1.0", "info": Object{"title": "SingUI", "version": panelVersion}, "servers": []Object{{"url": ".."}}, "paths": paths, "components": Object{"securitySchemes": Object{"apiToken": Object{"type": "http", "scheme": "bearer"}}}, "security": []Object{{"apiToken": []string{}}}}
 }

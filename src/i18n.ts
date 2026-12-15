@@ -1,6 +1,29 @@
 export const english = localStorage.singlang === "en";
 document.documentElement.lang = english ? "en" : "zh-CN";
 const labels: Record<string, string> = {
+  本机面板: "Local panel",
+  面板更新: "Panel update",
+  检查更新: "Check for updates",
+  "检查中…": "Checking…",
+  正在核对发行版: "Verifying release",
+  正在下载并校验安装包: "Downloading and verifying installer",
+  "正在安装，等待面板重连": "Installing and reconnecting",
+  "正在等待服务恢复…": "Waiting for service…",
+  "更新 SingUI？": "Update SingUI?",
+  "将重启面板并短暂中断连接，保留 sing-box 内核与配置。更新本机后需重新登录。":
+    "The panel will restart and briefly interrupt traffic. Your core and configuration are kept. Sign in again after updating the local panel.",
+  演示模式不支持在线更新: "Updates are disabled in the demo",
+  发现新版本: "New version available",
+  已是最新版本: "Up to date",
+  当前版本高于正式版: "Newer than the latest release",
+  更新至: "Update to",
+  "此节点需先在终端运行一次一键安装命令，升级至 v0.2.1alpha 或更高版本。":
+    "Run the installer once on this node to upgrade to v0.2.1alpha or later.",
+  "未检测到更新服务，请在服务器运行一键安装命令。":
+    "Update service unavailable. Run the installer on the server.",
+  "安装更新需要配置权限。": "Installing updates requires configuration access.",
+  更新成功: "Update completed",
+  面板与内核维护: "Panel and core maintenance",
   系统概览: "Overview",
   入站管理: "Inbounds",
   用户管理: "Users",

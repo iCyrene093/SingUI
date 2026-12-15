@@ -133,6 +133,7 @@ export type Channels = {
   Version: number;
 };
 export type State = {
+  PanelVersion?: string;
   Channels?: Channels;
   Nodes?: Remote[];
   Workspaces?: Remote[];

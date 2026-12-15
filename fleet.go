@@ -208,6 +208,16 @@ func (p *Panel) remoteAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reply, err := n.request(r.Context(), r.Method, action+"?"+q.Encode(), body)
+	if err != nil && r.Method == "GET" && (action == "panel-check" || action == "panel-update") && (reply.status == 401 || reply.status == 404) {
+		// Older panels have no update endpoints. Check their reported version
+		// on the manager, without pretending they can install anything.
+		summary, e := n.request(r.Context(), "GET", "summary?compact=1", nil)
+		var v struct{ PanelVersion string }
+		if e == nil && json.Unmarshal(summary.Data, &v) == nil && newer("0.2.1alpha", v.PanelVersion) {
+			panelUpdateAPI(w, r, action, v.PanelVersion, false)
+			return
+		}
+	}
 	if err != nil {
 		status := http.StatusBadGateway
 		switch reply.status {
@@ -236,7 +246,7 @@ func (p *Panel) remoteAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		// Remote JSON must never supply manager identity or the node switcher.
 		safe := Object{"Admin": admin, "Demo": false, "Remote": n.reference(), "Workspaces": others}
-		for _, k := range []string{"Online", "LastSeen", "CoreVersion", "LegacyCore", "External", "Usage", "Metric", "Series", "Started", "Version"} {
+		for _, k := range []string{"PanelVersion", "Online", "LastSeen", "CoreVersion", "LegacyCore", "External", "Usage", "Metric", "Series", "Started", "Version"} {
 			if v := data[k]; v != nil {
 				safe[k] = v
 			}

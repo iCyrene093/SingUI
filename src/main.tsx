@@ -1,3 +1,4 @@
+import { upgradeMarker } from "./PanelUpdate";
 import { tr, english, switchLanguage } from "./i18n";
 import {
   StrictMode,
@@ -263,7 +264,12 @@ function App() {
     notify("");
   }, []);
   useEffect(() => {
-    const unauthorized = () => signOut();
+    const unauthorized = () => {
+      const requested = Number(sessionStorage.getItem(upgradeMarker));
+      sessionStorage.removeItem(upgradeMarker);
+      if (!remoteMode && Date.now() - requested < 900000) location.reload();
+      else signOut();
+    };
     const change = () => {
       navigate(getPage());
       window.scrollTo(0, 0);
@@ -493,7 +499,12 @@ function App() {
             </svg>
           </button>
           <small>
-            SingUI v{panelVersion.replace("-alpha", "alpha")}{" "}
+            SingUI{" "}
+            {s.PanelVersion
+              ? "v" + s.PanelVersion
+              : !s.Remote
+                ? "v" + panelVersion.replace("-alpha", "alpha")
+                : ""}{" "}
             {s.Demo && <span>{tr("演示模式")}</span>}
           </small>
         </div>

@@ -2223,3 +2223,35 @@ aside .sidefoot {
   width: 30px;
   height: 30px;
 }
+
+.panelUpdate.nested {
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+}
+.panelUpdate h2 { margin: 0 0 4px; }
+.panelUpdate small { overflow-wrap: anywhere; }
+.updateStatus, .releaseBox {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+}
+.updateStatus:empty { display: none; }
+.releaseBox {
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--faint);
+}
+.releaseBox strong, .updateStatus > .row { color: var(--blue); }
+.releaseBox p {
+  margin: 0;
+  line-height: 1.75;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  color: var(--sub);
+  max-height: 16em;
+  overflow: auto;
+}
+.releaseBox .link { display: inline-flex; align-items: center; gap: 4px; }
+.releaseBox .btn { justify-self: start; }
