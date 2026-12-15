@@ -1,4 +1,5 @@
 import { tr } from "./i18n";
+import { ClashEditor } from "./ClashEditor";
 import { useState, useEffect } from "react";
 import {
   type Host,
@@ -579,13 +580,22 @@ export function SubscriptionTools({ ui }: { ui: UI }) {
     [sub, change] = useState(
       c.Subscription || { Mode: "", URL: "", Interval: 0, Title: "" },
     ),
-    [order, sort] = useState(c.Inbounds);
+    [order, sort] = useState(c.Inbounds),
+    [pendingRule, setPendingRule] = useState(false);
+  const disabled = ui.busy || index >= 0 || !!host.Name || !!host.Address;
+  const save = () =>
+    ui.apply({ ...c, Hosts: hosts, Subscription: sub, Inbounds: order });
   function move<T>(items: T[], i: number, j: number) {
     const copy = items.slice();
     [copy[i], copy[j]] = [copy[j], copy[i]];
     return copy;
   }
-  return (
+  const [major, minor, patch] = (ui.s.PanelVersion || "")
+    .split(".")
+    .map((n) => parseInt(n, 10));
+  const supportsClashRules =
+    !ui.s.Remote || major > 0 || minor > 2 || (minor === 2 && patch >= 2);
+  const hostsEditor = (
     <details className="subtools">
       <summary>{tr("订阅主机、顺序与负载均衡")}</summary>
       <div className="stack extra">
@@ -795,14 +805,34 @@ export function SubscriptionTools({ ui }: { ui: UI }) {
         </details>
         <button
           className="btn primary self"
-          disabled={index >= 0 || !!host.Name || !!host.Address}
-          onClick={() =>
-            ui.apply({ ...c, Hosts: hosts, Subscription: sub, Inbounds: order })
-          }
+          disabled={disabled || pendingRule}
+          onClick={save}
         >
           {tr("保存订阅设置")}
         </button>
       </div>
     </details>
+  );
+  return (
+    <>
+      {supportsClashRules ? (
+        <ClashEditor
+          value={sub.Clash}
+          onPending={setPendingRule}
+          onChange={(Clash) => change({ ...sub, Clash })}
+          disabled={disabled}
+          save={save}
+        />
+      ) : (
+        <div className="subtools">
+          <small>
+            {tr(
+              "配置 Clash 订阅规则需先将此节点升级至 v0.2.2alpha 或更高版本。",
+            )}
+          </small>
+        </div>
+      )}
+      {hostsEditor}
+    </>
   );
 }

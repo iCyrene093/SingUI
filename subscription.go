@@ -170,12 +170,18 @@ func (p *Panel) writeSubscription(w http.ResponseWriter, r *http.Request, previe
 		switch f {
 		case "clash":
 			proxies := make([]Object, 0, len(outs))
-			for _, out := range outs {
-				proxies = append(proxies, clashNode(out))
+			names := clashProxyNames(tags)
+			for i, out := range outs {
+				node := clashNode(out)
+				node["name"] = names[i]
+				proxies = append(proxies, node)
 			}
+			clashGroup["proxies"] = names
 			w.Header().Set("Content-Type", "application/yaml")
 			// JSON is a YAML 1.2 subset.
-			json.NewEncoder(w).Encode(Object{"proxies": proxies, "proxy-groups": []Object{clashGroup}, "rules": []string{"MATCH," + tag}})
+			profile := Object{"proxies": proxies, "proxy-groups": []Object{clashGroup}}
+			s.Clash.render(profile, tag)
+			json.NewEncoder(w).Encode(profile)
 		case "raw":
 			fmt.Fprint(w, strings.Join(links, "\n"))
 		case "base64":

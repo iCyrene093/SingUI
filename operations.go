@@ -24,6 +24,7 @@ type Host struct {
 type Subscription struct {
 	Title, Mode, URL string
 	Interval         int
+	Clash            *ClashConfig `json:",omitempty"`
 }
 
 func (c Config) outTags() []string {
@@ -84,7 +85,7 @@ func (c Config) validateExtras() error {
 			return errors.New("测速地址应使用 HTTPS")
 		}
 	}
-	return nil
+	return s.Clash.validate()
 }
 
 type device struct {

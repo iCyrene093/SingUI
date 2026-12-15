@@ -64,7 +64,18 @@ try {
     /url\([^)]*\.woff2[^)]*\)/g,
     "url(data:font/woff2;base64," + read(".woff2").toString("base64") + ")",
   );
-  const js = String(read(".js"))
+  // Keep the on-demand YAML parser available in the single-file offline preview.
+  const entry = String(fs.readFileSync("dist/index.html")).match(
+    /src="\.\/assets\/([^"]+\.js)"/,
+  )[1];
+  const js = String(read(entry))
+    .replace(
+      /import\(["'`]\.\/([\w.-]+\.js)["'`]\)/g,
+      (_, file) =>
+        'import("data:text/javascript;base64,' +
+        read(file).toString("base64") +
+        '")',
+    )
     .replaceAll("./logo.svg", logo)
     .replaceAll("演示模式", "离线预览")
     .replaceAll("仅临时保存", "只读");

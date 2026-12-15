@@ -81,7 +81,13 @@ export type Config = {
   Targets?: string[];
   Groups?: string[];
   Hosts?: Host[];
-  Subscription?: { Title: string; URL: string; Mode: string; Interval: number };
+  Subscription?: {
+    Title: string;
+    URL: string;
+    Mode: string;
+    Interval: number;
+    Clash?: import("./clash").ClashConfig;
+  };
   RuleSets?: Record<string, unknown>[];
   Native?: { Inbounds: unknown[] | null; Rules: unknown[] | null };
   Version: number;

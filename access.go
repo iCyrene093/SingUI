@@ -259,7 +259,7 @@ func (p *Panel) authorized(r *http.Request, action string) bool {
 	return false
 }
 
-const panelVersion = "0.2.1alpha"
+const panelVersion = "0.2.2alpha"
 
 func (p *Panel) nodeSummary(r *http.Request, hours int64) Object {
 	g := p.requestGrant(r)

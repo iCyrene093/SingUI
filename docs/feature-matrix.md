@@ -1,4 +1,4 @@
-# SingUI 0.2.1alpha 功能对照
+# SingUI 0.2.2alpha 功能对照
 
 参考 [3x-ui v3.12.0](https://github.com/MHSanaei/3x-ui/blob/v3.12.0/docs/public/openapi.json) 的 211 条路径。下表按上游路径顺序归类，同一项可对应多条路径。接口以 SingUI 的数据模型为准，现有 3x-ui 客户端需要适配。
 
@@ -47,7 +47,7 @@
 | 规则集 | 4 | 使用原生规则集和标签，支持 JSON 编辑及内核校验，不解析 Xray GeoData。 |
 | 出站订阅 | 6 | 支持公网 HTTPS sing-box JSON 订阅、手动刷新、移动、移除和直接导入出站。 |
 | 订阅均衡 | 3 | 订阅全局可选 selector 或 urltest，暂不支持多组自定义嵌套。 |
-| 订阅入口 | 4 | `sub/{token}` 支持自动识别、sing-box、Clash、原始链接和 Base64，另有设备登记状态。 |
+| 订阅入口 | 4 | `sub/{token}` 支持自动识别、sing-box、Clash、原始链接和 Base64，另有设备登记状态。Clash 可选开源规则集、导入已有规则、调整匹配顺序和兜底策略。 |
 | 实时指标 | 1 | `ws` 只对同源登录会话提供实时采样。 |
 
 ## 上游路径索引
