@@ -538,12 +538,118 @@ function InForm({
     </div>
   );
 }
+type LinkResult = { Name: string; Type: string; Error: string };
+
+function ExternalLinks({
+  links,
+  change,
+  conversion,
+  expanded,
+}: {
+  links: string[];
+  change: (links: string[]) => void;
+  conversion: boolean;
+  expanded: boolean;
+}) {
+  const [results, setResults] = useState<LinkResult[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const rows = links
+    .map((link, index) => ({ link: link.trim(), line: index + 1 }))
+    .filter((row) => row.link);
+  async function check() {
+    setBusy(true);
+    setError("");
+    setResults([]);
+    try {
+      setResults(
+        await api<LinkResult[]>("parse-links", {
+          Links: rows.map((row) => row.link),
+        }),
+      );
+    } catch (e) {
+      setError(
+        e instanceof Error && e.message === "离线预览为只读模式"
+          ? tr(e.message)
+          : tr("检查失败，请检查面板连接后重试。"),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <details className="full" open={expanded || undefined}>
+      <summary>
+        {tr("附加外部节点")}
+        {rows.length > 0 && " · " + rows.length}
+      </summary>
+      <div className="stack">
+        <label>
+          {tr("节点分享链接 · 每行一个")}
+          <textarea
+            value={links.join("\n")}
+            rows={4}
+            autoComplete="off"
+            autoCapitalize="off"
+            spellCheck={false}
+            readOnly={busy}
+            placeholder={"vless://…\nss://…"}
+            onChange={(e) => {
+              setResults([]);
+              setError("");
+              change(e.target.value.split("\n"));
+            }}
+          />
+        </label>
+        {conversion ? (
+          <>
+            <small className="hint">
+              {tr(
+                "自动加入 sing-box 和 Clash 策略组。原始链接和 Base64 保留原文。外部流量不计入本机配额。",
+              )}
+            </small>
+            <button
+              type="button"
+              className="btn self"
+              disabled={busy || !rows.length}
+              onClick={check}
+            >
+              {tr(busy ? "检查中…" : "检查链接")}
+            </button>
+            <div className="link-results" aria-live="polite">
+              {error && <small className="error">{error}</small>}
+              {results.map((r, i) => (
+                <div key={i} className={r.Error ? "error" : ""}>
+                  <span>{rows[i]?.line}</span>
+                  {r.Error || (
+                    <>
+                      <strong>{r.Type}</strong> {r.Name}
+                    </>
+                  )}
+                </div>
+              ))}
+            </div>
+          </>
+        ) : (
+          <small className="hint">
+            {tr(
+              "当前节点仅在原始链接和 Base64 订阅中附加链接。升级至 v0.2.3alpha 或更高版本可支持全部格式。",
+            )}
+          </small>
+        )}
+      </div>
+    </details>
+  );
+}
+
 function UserForm({
+  conversion,
   legacy,
   u,
   change,
   c,
 }: {
+  conversion: boolean;
   legacy: boolean;
   u: User;
   change: Dispatch<SetStateAction<User>>;
@@ -566,34 +672,36 @@ function UserForm({
           placeholder="输入唯一用户名"
         />
       </label>
-      <div className="full stack">
-        <small>{tr("关联入站 · 可多选")}</small>
-        <div className="fields">
-          {c.Inbounds.filter((i) => i.Type !== "direct").map((i) => (
-            <label className="row pillcheck" key={i.ID}>
-              <input
-                type="checkbox"
-                checked={u.Inbounds.includes(i.ID)}
-                disabled={
-                  !u.Inbounds.includes(i.ID) && ssFull(i, c.Users, 1, u.ID)
-                }
-                onChange={(e) =>
-                  change({
-                    ...u,
-                    Inbounds: e.target.checked
-                      ? [...u.Inbounds, i.ID]
-                      : u.Inbounds.filter((id) => id !== i.ID),
-                  })
-                }
-              />
-              {i.Name}
-              {i.Type === "shadowsocks" &&
-                i.Method === ssChaCha &&
-                " · " + tr("单用户")}
-            </label>
-          ))}
+      {c.Inbounds.some((i) => i.Type !== "direct") && (
+        <div className="full stack">
+          <small>{tr("关联入站 · 可多选")}</small>
+          <div className="fields">
+            {c.Inbounds.filter((i) => i.Type !== "direct").map((i) => (
+              <label className="row pillcheck" key={i.ID}>
+                <input
+                  type="checkbox"
+                  checked={u.Inbounds.includes(i.ID)}
+                  disabled={
+                    !u.Inbounds.includes(i.ID) && ssFull(i, c.Users, 1, u.ID)
+                  }
+                  onChange={(e) =>
+                    change({
+                      ...u,
+                      Inbounds: e.target.checked
+                        ? [...u.Inbounds, i.ID]
+                        : u.Inbounds.filter((id) => id !== i.ID),
+                    })
+                  }
+                />
+                {i.Name}
+                {i.Type === "shadowsocks" &&
+                  i.Method === ssChaCha &&
+                  " · " + tr("单用户")}
+              </label>
+            ))}
+          </div>
         </div>
-      </div>
+      )}
       <label>
         {tr("流量配额 (GB)")}
         <input
@@ -614,6 +722,12 @@ function UserForm({
           onChange={(e) => change({ ...u, Expiry: e.target.value })}
         />
       </label>
+      <ExternalLinks
+        links={u.Links ?? []}
+        change={(Links) => change({ ...u, Links })}
+        conversion={conversion}
+        expanded={!c.Inbounds.some((i) => i.Type !== "direct")}
+      />
       <details className="full">
         <summary>{tr("分组、重置周期与设备限制")}</summary>
         <div className="fields extra">
@@ -683,15 +797,6 @@ function UserForm({
               {g}
             </label>
           ))}
-          <label className="full">
-            附加链接 · 原始链接和 Base64 格式
-            <textarea
-              value={u.Links?.join("\n") || ""}
-              onChange={(e) =>
-                change({ ...u, Links: e.target.value.split("\n") })
-              }
-            />
-          </label>
         </div>
       </details>
       <details className="full">
@@ -773,7 +878,11 @@ function UserForm({
 function Share({ u, ui }: { u: User; ui: UI }) {
   const { s } = ui,
     c = s.Config;
-  const [format, set] = useState(""),
+  const total = u.Links?.length ?? 0;
+  const skipped = s.SkippedLinks ? Number(s.SkippedLinks[u.ID]) || 0 : total;
+  const local = c.Inbounds.some((i) => i.Enabled && u.Inbounds.includes(i.ID));
+  const structured = local || total > skipped;
+  const [format, set] = useState(structured ? "" : "raw"),
     [links, put] = useState<string[]>([]),
     [index, choose] = useState(0);
   const path = "./sub/" + u.Token;
@@ -800,9 +909,6 @@ function Share({ u, ui }: { u: User; ui: UI }) {
     format === "node"
       ? links[index]
       : url + (format ? "?format=" + format : "");
-  const enabled = c.Inbounds.filter(
-    (i) => i.Enabled && u.Inbounds.includes(i.ID),
-  );
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(value);
@@ -811,10 +917,7 @@ function Share({ u, ui }: { u: User; ui: UI }) {
       ui.toast("请选中链接后手动复制");
     }
   };
-  if (
-    (!enabled.length && !u.Links?.length) ||
-    !["在线", "离线"].includes(available(u, s))
-  )
+  if ((!local && !total) || !["在线", "离线"].includes(available(u, s)))
     return <Empty>订阅不可用，请检查用户状态与入站开关</Empty>;
   return (
     <div className="stack">
@@ -823,6 +926,7 @@ function Share({ u, ui }: { u: User; ui: UI }) {
           <button
             type="button"
             key={key}
+            disabled={!structured && ["", "singbox", "clash"].includes(key)}
             className={key === format ? "selected" : ""}
             onClick={() => set(key)}
           >
@@ -830,6 +934,21 @@ function Share({ u, ui }: { u: User; ui: UI }) {
           </button>
         ))}
       </div>
+      {skipped > 0 && (
+        <small className="warning">
+          {s.SkippedLinks ? (
+            <>
+              {tr("仅在原始链接和 Base64 中提供的外部节点数")} · {skipped}
+              <br />
+              {tr("可在用户管理中检查链接。")}
+            </>
+          ) : (
+            tr(
+              "当前节点仅在原始链接和 Base64 订阅中附加链接。升级至 v0.2.3alpha 或更高版本可支持全部格式。",
+            )
+          )}
+        </small>
+      )}
       {!!u.MaxDevices && <small>此订阅要求 X-HWID，请使用兼容的客户端。</small>}
       {format === "node" && !links.length && (
         <small>暂无可直接分享的节点</small>
@@ -865,24 +984,36 @@ function Share({ u, ui }: { u: User; ui: UI }) {
               {tr("复制")}
             </button>
           </div>
-          {!format && !s.Demo && enabled.length > 0 && (
-            <button
-              className="btn"
-              type="button"
-              onClick={async () => {
-                const r = await fetch(
-                  apiPath(
-                    "share?id=" + encodeURIComponent(u.ID) + "&format=singbox",
-                  ),
-                );
-                if (r.ok) download("sing-box.json", await r.json());
-                else ui.toast("订阅不可用");
-              }}
-            >
-              <Download />
-              下载客户端配置
-            </button>
-          )}
+          {["", "singbox", "clash"].includes(format) &&
+            !s.Demo &&
+            structured && (
+              <button
+                className="btn"
+                type="button"
+                onClick={async () => {
+                  const target = format || "singbox";
+                  try {
+                    const profile = await api(
+                      "share?id=" +
+                        encodeURIComponent(u.ID) +
+                        "&format=" +
+                        target,
+                    );
+                    download(
+                      target === "clash" ? "clash.yaml" : "sing-box.json",
+                      profile,
+                    );
+                  } catch {
+                    ui.toast(tr("订阅不可用，请检查节点和用户状态"));
+                  }
+                }}
+              >
+                <Download />
+                {format === "clash"
+                  ? tr("下载 Clash 配置")
+                  : tr("下载 sing-box 配置")}
+              </button>
+            )}
         </>
       )}
       <small className="hint">
@@ -1153,22 +1284,15 @@ export function Dialogs({ ui, d }: { ui: UI; d: Dialog }) {
       break;
     case "user":
       title = uj === -1 ? "添加用户" : "编辑用户";
-      body = <UserForm legacy={s.LegacyCore} u={u} change={changeUser} c={c} />;
-      if (!c.Inbounds.length) {
-        save = "";
-        body = (
-          <Empty>
-            请先添加入站
-            <button
-              type="button"
-              className="link"
-              onClick={() => ui.go("入站管理")}
-            >
-              前往入站管理
-            </button>
-          </Empty>
-        );
-      }
+      body = (
+        <UserForm
+          legacy={s.LegacyCore}
+          u={u}
+          change={changeUser}
+          c={c}
+          conversion={!!s.SkippedLinks}
+        />
+      );
       break;
     case "share":
       title = "订阅与分享 · " + u.Name;

@@ -27,6 +27,7 @@ type Inbound struct {
 	Enabled, Vision                                                                                   bool
 }
 type User struct {
+	attached                                []externalLink
 	SSKeys                                  map[string]string `json:",omitempty"`
 	Groups                                  []string
 	Reset                                   Schedule

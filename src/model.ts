@@ -140,6 +140,8 @@ export type Channels = {
 };
 export type State = {
   PanelVersion?: string;
+  // Older nodes omit this field and serve external links in raw/Base64 only.
+  SkippedLinks?: Record<string, number> | null;
   Channels?: Channels;
   Nodes?: Remote[];
   Workspaces?: Remote[];

@@ -1,6 +1,6 @@
 # SingUI
 
-SingUI 是轻量的 sing-box 管理面板，支持多节点管理、端口转发、用户配额与自动重置、订阅、路由和 DNS 配置。当前版本 **0.2.2alpha**，建议先在测试环境使用。
+SingUI 是轻量的 sing-box 管理面板，支持多节点管理、端口转发、用户配额与自动重置、订阅、路由和 DNS 配置。当前版本 **0.2.3alpha**，建议先在测试环境使用。
 
 ## 一键安装
 
@@ -44,6 +44,10 @@ sudo /usr/local/sbin/singui-apikey regenerate
 
 撤销密钥不会中断入站和订阅。重新生成后，请保存终端显示的新密钥并更新管理端。已是 root 时可省略 `sudo`。
 
+## 外部节点
+
+在「用户管理 → 添加或编辑用户 → 附加外部节点」粘贴 `vless://` 等分享链接，每行一个。点击「检查链接」查看解析结果，保存后刷新订阅即可使用。支持仅用外部节点生成订阅。[查看支持的协议和格式](docs/guide.md#外部节点)
+
 ## Clash 订阅规则
 
 在「订阅管理 → Clash 订阅规则」选用开源规则集，或导入 Clash 配置、规则文件和纯文本列表。保存后，客户端刷新订阅即可生效。[查看规则示例与导入说明](docs/guide.md#clash-订阅规则)
@@ -56,4 +60,4 @@ sudo /usr/local/sbin/singui-uninstall
 
 按提示恢复安装前的版本和配置，或保留当前内核与生效配置，作为独立服务运行。已是 root 时可省略 `sudo`。
 
-[系统支持与使用指南](docs/guide.md) · [功能对照](docs/feature-matrix.md) · [离线预览](https://github.com/iCyrene093/SingUI/releases/download/v0.2.2alpha/SingUI-preview.html) · [下载与更新](https://github.com/iCyrene093/SingUI/releases) · [GPL-3.0-or-later](LICENSE)
+[系统支持与使用指南](docs/guide.md) · [功能对照](docs/feature-matrix.md) · [离线预览](https://github.com/iCyrene093/SingUI/releases/download/v0.2.3alpha/SingUI-preview.html) · [下载与更新](https://github.com/iCyrene093/SingUI/releases) · [GPL-3.0-or-later](LICENSE)

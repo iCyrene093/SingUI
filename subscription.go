@@ -130,8 +130,26 @@ func (p *Panel) writeSubscription(w http.ResponseWriter, r *http.Request, previe
 				f = "base64"
 			}
 		}
-		if len(outs) == 0 && (len(links) == 0 || f != "raw" && f != "base64") {
-			break
+		if f == "raw" || f == "base64" {
+			if len(links) == 0 {
+				break
+			}
+		} else {
+			if f == "clash" {
+				for i, out := range outs {
+					outs[i] = clashNode(out)
+				}
+			}
+			if len(u.attached) > 0 {
+				var skipped int
+				outs, tags, skipped = appendExternal(outs, tags, u.attached, f == "clash")
+				if skipped > 0 {
+					w.Header().Set("X-SingUI-Skipped-Links", strconv.Itoa(skipped))
+				}
+			}
+			if len(outs) == 0 {
+				break
+			}
 		}
 		if !preview && !p.acceptDevice(w, r, u) {
 			return
@@ -169,17 +187,14 @@ func (p *Panel) writeSubscription(w http.ResponseWriter, r *http.Request, previe
 		}
 		switch f {
 		case "clash":
-			proxies := make([]Object, 0, len(outs))
 			names := clashProxyNames(tags)
-			for i, out := range outs {
-				node := clashNode(out)
-				node["name"] = names[i]
-				proxies = append(proxies, node)
+			for i, proxy := range outs {
+				proxy["name"] = names[i]
 			}
 			clashGroup["proxies"] = names
 			w.Header().Set("Content-Type", "application/yaml")
 			// JSON is a YAML 1.2 subset.
-			profile := Object{"proxies": proxies, "proxy-groups": []Object{clashGroup}}
+			profile := Object{"proxies": outs, "proxy-groups": []Object{clashGroup}}
 			s.Clash.render(profile, tag)
 			json.NewEncoder(w).Encode(profile)
 		case "raw":

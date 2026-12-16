@@ -2386,3 +2386,27 @@ aside .sidefoot {
     grid-area: 1 / 2 / 3;
   }
 }
+
+.link-results:empty {
+  display: none;
+}
+.link-results {
+  font-size: 13px;
+  max-height: 180px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.link-results > div {
+  padding: 7px 0;
+  border-top: 1px solid var(--line);
+}
+.link-results span {
+  display: inline-block;
+  min-width: 2.5em;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.link-results strong {
+  color: var(--blue);
+  margin-right: 6px;
+}

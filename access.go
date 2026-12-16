@@ -180,7 +180,7 @@ func nodePermission(method, action string) string {
 		switch action {
 		case "restart", "restart-panel", "reset", "running":
 			return "operate"
-		case "panel-update", "apply", "device", "clear-ips", "balance", "route-test", "import-native", "source", "clear", "create-user":
+		case "panel-update", "apply", "parse-links", "device", "clear-ips", "balance", "route-test", "import-native", "source", "clear", "create-user":
 			return "config"
 		}
 	}
@@ -259,7 +259,7 @@ func (p *Panel) authorized(r *http.Request, action string) bool {
 	return false
 }
 
-const panelVersion = "0.2.2alpha"
+const panelVersion = "0.2.3alpha"
 
 func (p *Panel) nodeSummary(r *http.Request, hours int64) Object {
 	g := p.requestGrant(r)
@@ -319,7 +319,7 @@ func (p *Panel) mcp(w http.ResponseWriter, r *http.Request) {
 }
 func apiSpec() Object {
 	paths := Object{}
-	for _, v := range []string{"GET panel-check", "GET panel-update", "POST panel-update", "GET summary", "GET health", "GET config", "GET state", "GET logs", "GET activity", "GET metrics", "GET defaults", "GET share", "GET user-targets", "POST create-user", "GET inbound-defaults", "POST balance", "POST route-test", "POST import-native", "POST source", "POST clear", "POST reset", "POST restart", "POST restart-panel", "POST running", "POST apply", "POST device", "POST clear-ips", "POST mcp"} {
+	for _, v := range []string{"GET panel-check", "GET panel-update", "POST panel-update", "GET summary", "GET health", "GET config", "GET state", "GET logs", "GET activity", "GET metrics", "GET defaults", "GET share", "GET user-targets", "POST create-user", "GET inbound-defaults", "POST balance", "POST route-test", "POST import-native", "POST source", "POST clear", "POST reset", "POST restart", "POST restart-panel", "POST running", "POST apply", "POST parse-links", "POST device", "POST clear-ips", "POST mcp"} {
 		m, name, _ := strings.Cut(v, " ")
 		op := Object{"operationId": name, "responses": Object{"200": Object{"description": "OK"}, "401": Object{"description": "Authorization required"}}}
 		if name == "panel-update" && m == "GET" {

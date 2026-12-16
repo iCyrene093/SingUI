@@ -203,7 +203,7 @@ func (p *Panel) remoteAPI(w http.ResponseWriter, r *http.Request) {
 			q.Set(k, v)
 		}
 	}
-	if action == "share" && q.Get("format") != "raw" && q.Get("format") != "singbox" {
+	if action == "share" && q.Get("format") != "raw" && q.Get("format") != "singbox" && q.Get("format") != "clash" {
 		http.Error(w, "分享格式无效", 400)
 		return
 	}
@@ -253,6 +253,7 @@ func (p *Panel) remoteAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		if action == "state" {
 			safe["Config"] = data["Config"]
+			safe["SkippedLinks"] = data["SkippedLinks"]
 		}
 		send(w, safe)
 		return

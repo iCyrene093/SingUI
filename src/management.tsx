@@ -536,6 +536,11 @@ export function Users({ ui, sub }: { ui: UI; sub: boolean }) {
                     {c.Inbounds.filter((i) => u.Inbounds.includes(i.ID))
                       .map((i) => i.Name)
                       .join("、")}
+                    {!!u.Links?.length && (
+                      <small className="meta">
+                        {tr("外部节点")} · {u.Links.length}
+                      </small>
+                    )}
                   </td>
                   <td>
                     <span

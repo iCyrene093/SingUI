@@ -397,6 +397,7 @@ func (p *Panel) api(w http.ResponseWriter, r *http.Request) {
 			}
 			if action == "state" {
 				s["Config"] = p.cfg
+				s["SkippedLinks"] = p.cfg.skippedLinks()
 				s["TwoFactor"] = p.Factor.Key != ""
 				if r.Header.Get("Authorization") == "" {
 					s["Channels"] = p.channels.public()
@@ -433,6 +434,11 @@ func (p *Panel) api(w http.ResponseWriter, r *http.Request) {
 	}
 	var err error
 	switch action {
+	case "parse-links":
+		p.Unlock()
+		defer p.Lock()
+		previewLinks(w, r)
+		return
 	case "device", "clear-ips":
 		err = p.manageAccess(action, r)
 	case "balance":
@@ -510,6 +516,9 @@ func (p *Panel) api(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if err = c.prepare(); err == nil {
+				err = c.validateLinkChanges(p.cfg)
+			}
+			if err == nil {
 				err = p.checkInboundPorts(c)
 			}
 			if _, invalid := err.(portError); invalid {

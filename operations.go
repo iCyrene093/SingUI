@@ -50,7 +50,8 @@ func (c Config) validateExtras() error {
 		}
 		names[g] = true
 	}
-	for _, u := range c.Users {
+	for j := range c.Users {
+		u := &c.Users[j]
 		if u.MaxIPs < 0 || u.MaxIPs > 1000 || u.MaxDevices < 0 || u.MaxDevices > 1000 || u.Reset.validate() != nil {
 			return errors.New("请检查重置周期或设备上限")
 		}
@@ -59,11 +60,8 @@ func (c Config) validateExtras() error {
 				return fmt.Errorf("未找到分组 %s", g)
 			}
 		}
-		for _, v := range u.Links {
-			a, e := url.Parse(v)
-			if e != nil || !slices.Contains([]string{"ss", "vless", "vmess", "trojan", "anytls", "tuic", "hysteria2", "hy2", "socks", "http", "https"}, a.Scheme) || a.Host == "" || strings.ContainsAny(v, "\r\n") {
-				return errors.New("附加分享链接无效")
-			}
+		if err := u.prepareLinks(); err != nil {
+			return err
 		}
 	}
 	for _, i := range c.Inbounds {

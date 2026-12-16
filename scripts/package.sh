@@ -30,7 +30,7 @@ chmod 755 "$out/$file.run"
 if [[ -z ${2:-} ]]; then
   rm -f "$out/SingUI-source.zip"
   zip -q -r "$out/SingUI-source.zip" .gitignore .github/workflows/release.yml ./*.go go.mod go.sum package*.json \
-    tsconfig.json index.html vite.config.ts src public docs Makefile README.md \
+    tsconfig.json index.html vite.config.ts src internal public docs Makefile README.md \
     THIRD_PARTY.txt LICENSE LICENSE.sing-box install.sh preview.sh \
     scripts/{package.sh,setup.sh,preview.mjs,installer.py,renew.sh,uninstall.sh} -x '*_test.go' '*.test.*' '*.spec.*'
   node scripts/preview.mjs "$out/SingUI-preview.html"

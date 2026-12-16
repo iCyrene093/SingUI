@@ -1,6 +1,24 @@
 export const english = localStorage.singlang === "en";
 document.documentElement.lang = english ? "en" : "zh-CN";
 const labels: Record<string, string> = {
+  外部节点: "External nodes",
+  附加外部节点: "Add external nodes",
+  "节点分享链接 · 每行一个": "Node links · One per line",
+  "自动加入 sing-box 和 Clash 策略组。原始链接和 Base64 保留原文。外部流量不计入本机配额。":
+    "Added to sing-box and Clash groups. Raw and Base64 preserve the links. External traffic does not count toward local quotas.",
+  检查链接: "Check links",
+  "仅在原始链接和 Base64 中提供的外部节点数":
+    "External nodes available only in raw and Base64 subscriptions",
+  "可在用户管理中检查链接。": "Review links in Users.",
+  离线预览为只读模式: "The offline preview is read-only.",
+  "检查失败，请检查面板连接后重试。":
+    "Check failed. Verify your connection to the panel and retry.",
+  "当前节点仅在原始链接和 Base64 订阅中附加链接。升级至 v0.2.3alpha 或更高版本可支持全部格式。":
+    "This node only appends links in raw and Base64 feeds. Upgrade to v0.2.3alpha or later for all formats.",
+  "下载 Clash 配置": "Download Clash profile",
+  "下载 sing-box 配置": "Download sing-box profile",
+  "订阅不可用，请检查节点和用户状态":
+    "Subscription unavailable. Check the nodes and account status.",
   "Clash 订阅规则": "Clash subscription rules",
   "请先应用或取消正在编辑的规则。":
     "Apply or cancel the pending rule changes first.",
