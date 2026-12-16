@@ -13,6 +13,7 @@ import re
 import secrets
 import shlex
 import shutil
+import signal
 import socket
 import stat
 import subprocess
@@ -30,8 +31,12 @@ ETC = Path("/etc/singui")
 RECORD = ETC / "install.conf"
 META = ETC / "install.json"
 BACKUPS = Path("/var/backups/singui")
-UNINSTALL = Path("/usr/local/sbin/singui-uninstall")
-KEY_COMMAND = Path("/usr/local/sbin/singui-apikey")
+CLI = Path("/usr/local/bin/singui")
+LEGACY_COMMAND = """#!/bin/sh
+set -eu
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+exec python3 -I /opt/singui/current/installer.py {} "$@"
+"""
 NODE_KEY = ETC / "node-key.json"
 UPDATER = "singui-update"
 UPDATE_SOCKET = Path("/run/singui-update.sock")
@@ -62,7 +67,7 @@ def ask(question):
     try:
         return input(question).strip()
     except EOFError:
-        fail("没有交互终端，已取消。自动安装可显式指定 --domain、--ip 或 --local。")
+        fail("未收到输入，操作已取消。")
 
 
 def atomic(path, data, mode=0o600, group=None):
@@ -708,61 +713,103 @@ def tls_score(binary, domain, cert, key):
         return int(exact), int(expires)
 
 
-def find_certificate(binary, domain, requested, preferred=None):
-    best = None
-    for cert, key in ([requested] if requested else tls_candidates()):
+def valid_certificates(binary, domain, candidates):
+    for cert, key in candidates:
         try:
             if not safe_tls_path(cert) or not safe_tls_path(key):
                 continue
         except (OSError, RuntimeError):
             continue
         score = tls_score(binary, domain, cert, key)
-        if score and cert == preferred:
-            return cert, key
-        if score and (not best or score > best[0]):
-            best = score, (cert, key)
+        if score:
+            yield score, (cert, key)
+
+
+def find_certificate(binary, domain, requested, preferred=None):
+    best = None
+    candidates = [requested] if requested else tls_candidates()
+    for score, pair in valid_certificates(binary, domain, candidates):
+        if pair[0] == preferred:
+            return pair
+        if not best or score > best[0]:
+            best = score, pair
     if best:
         return best[1]
     if requested:
         fail("指定或已复用的证书不可用，请检查路径权限、域名、有效期、完整信任链及私钥。未重新签发。")
 
 
-def deploy_certificate(source, binary):
+def stage_certificate(source, binary, skip_unchanged=False):
+    # Do not touch live TLS until the complete snapshot has been checked.
     cert, key = Path(source["cert"]), Path(source["key"])
     if not safe_tls_path(cert) or not safe_tls_path(key):
         fail("证书或私钥路径不安全或不可读，保留现有证书。")
-    tls = ETC / "tls"
     chain, private = cert.read_bytes(), key.read_bytes()
-    if (tls / "cert.pem").is_file() and (tls / "key.pem").is_file():
-        if chain == (tls / "cert.pem").read_bytes() and private == (tls / "key.pem").read_bytes():
-            return
+    if skip_unchanged:
+        tls = ETC / "tls"
+        if (tls / "cert.pem").is_file() and (tls / "key.pem").is_file():
+            if chain == (tls / "cert.pem").read_bytes() and private == (tls / "key.pem").read_bytes():
+                return None
     # Validate the snapshot itself: the issuer may rotate the two files separately.
     folder = Path(tempfile.mkdtemp(prefix="pair.", dir=str(ETC)))
-    link = ETC / (folder.name + ".link")
     try:
         gid = pwd.getpwnam("singui").pw_gid
         atomic(folder / "cert.pem", chain, 0o640, gid)
         atomic(folder / "key.pem", private, 0o640, gid)
         if not tls_score(binary, source["domain"], folder / "cert.pem", folder / "key.pem"):
             fail("证书未通过校验，保留现有证书。")
-        old = Path(os.readlink(str(tls))) if tls.is_symlink() else None
         os.chown(str(folder), 0, gid)
         folder.chmod(0o750)
+        return folder
+    except BaseException:
+        shutil.rmtree(str(folder), ignore_errors=True)
+        raise
+
+
+def active_pair():
+    tls = ETC / "tls"
+    return Path(os.readlink(str(tls))) if tls.is_symlink() else None
+
+
+def switch_pair(folder):
+    tls = ETC / "tls"
+    if not folder:
+        unlink(tls)
+        return
+    link = ETC / ("tls-" + secrets.token_hex(8))
+    try:
         link.symlink_to(folder)
         link.replace(tls)
-    except BaseException:
+    finally:
         unlink(link)
-        shutil.rmtree(str(folder))
-        raise
-    if old and old.parent == ETC and re.fullmatch(r"pair\.[a-zA-Z0-9_-]+", old.name):
-        shutil.rmtree(str(old), ignore_errors=True)
 
 
-def refresh_ip_certificate(source, binary):
-    host = source["domain"]
-    score = tls_score(binary, host, source["cert"], source["key"])
-    if score and score[1] > time.time() + 48 * 3600:
+def discard_pair(folder):
+    if folder and folder.parent == ETC and re.fullmatch(r"pair\.[a-zA-Z0-9_-]+", folder.name) and folder != active_pair():
+        shutil.rmtree(str(folder), ignore_errors=True)
+
+
+def deploy_certificate(source, binary):
+    old = active_pair()
+    staged = stage_certificate(source, binary, skip_unchanged=True)
+    if not staged:
         return
+    try:
+        switch_pair(staged)
+    except BaseException:
+        discard_pair(staged)
+        raise
+    discard_pair(old)
+
+
+def ip_source(host, email):
+    return {"domain": host, "cert": str(ETC / "tls/cert.pem"), "key": str(ETC / "tls/key.pem"),
+            "managed": True, "issuer": "ip-acme", "email": email or ""}
+
+
+@contextlib.contextmanager
+def issue_ip(source, binary):
+    host = source["domain"]
     if not public_ip(ip_literal(host)):
         fail("自动申请证书需要可从公网访问的 IP。私网可使用 --tls-cert 和 --tls-key 指定受信任的 IP 证书。")
     print("正在申请短期 IP 证书，请保持公网 TCP 80 可达且空闲。", flush=True)
@@ -773,7 +820,26 @@ def refresh_ip_certificate(source, binary):
                      check=False, timeout=270)
         if result.returncode:
             fail("IP 证书签发失败，请检查公网 IP、TCP 80 和系统时间。未切换到明文访问。")
-        deploy_certificate(dict(source, cert=str(cert), key=str(key)), binary)
+        yield dict(source, cert=str(cert), key=str(key))
+
+
+def refresh_ip_certificate(source, binary):
+    score = tls_score(binary, source["domain"], source["cert"], source["key"])
+    if score and score[1] > time.time() + 48 * 3600:
+        return
+    with issue_ip(source, binary) as issued:
+        deploy_certificate(issued, binary)
+
+
+def issue_domain(domain, email):
+    ensure("certbot")
+    name = "singui-" + domain
+    contact = ["--email", email] if email else ["--register-unsafely-without-email"]
+    run(
+        "certbot", "certonly", "--non-interactive", "--standalone", "--agree-tos",
+        "--keep-until-expiring", "--cert-name", name, "-d", domain, *contact,
+    )
+    return LIVE / name / "fullchain.pem", LIVE / name / "privkey.pem"
 
 
 def certificate(domain, args, binary):
@@ -798,27 +864,24 @@ def certificate(domain, args, binary):
     pair = find_certificate(binary, domain, requested, own / "fullchain.pem" if managed else None)
     if pair:
         cert, key = pair
+        check_certificate_source(cert, key)
         managed = managed and cert == own / "fullchain.pem" and key == own / "privkey.pem"
         print("复用本机证书", cert)
     elif is_ip:
-        source = {"domain": domain, "cert": str(ETC / "tls/cert.pem"),
-                  "key": str(ETC / "tls/key.pem"), "managed": True,
-                  "issuer": "ip-acme", "email": args.email or ""}
+        source = ip_source(domain, args.email)
         refresh_ip_certificate(source, binary)
         return source
     else:
         print("未检测到可用的本机证书，将使用 Certbot 签发。")
-        ensure("certbot")
-        contact = ["--email", args.email] if args.email else ["--register-unsafely-without-email"]
-        run(
-            "certbot", "certonly", "--non-interactive", "--standalone", "--agree-tos",
-            "--keep-until-expiring", "--cert-name", name, "-d", domain, *contact,
-        )
-        cert, key = own / "fullchain.pem", own / "privkey.pem"
+        cert, key = issue_domain(domain, args.email)
         managed = True
     source = {"domain": domain, "cert": str(cert), "key": str(key), "managed": managed}
     deploy_certificate(source, binary)
     return source
+
+
+def renewal_directories():
+    return [Path("/etc") / part for part in ("periodic/daily", "periodic/15min", "periodic/hourly", "cron.d")]
 
 
 def configure_renewal(source):
@@ -834,7 +897,7 @@ def configure_renewal(source):
     if cert.parent.parent == LIVE:
         if (not HOOK.exists() and not HOOK.is_symlink()) or owns_hook(old):
             atomic(lineage, str(cert.parent) + "\n")
-            atomic(HOOK, (ROOT / "scripts/renew.sh").read_bytes(), 0o700)
+            atomic(HOOK, (CURRENT / "renew.sh").read_bytes(), 0o700)
             source["hook_sha256"] = digest(HOOK)
     else:
         if owns_hook(old):
@@ -871,16 +934,13 @@ WantedBy=timers.target
             0o644,
         )
         reload_services()
-        run("systemctl", "enable", "--now", "singui-renew.timer")
+        run("systemctl", "enable", "singui-renew.timer")
+        run("systemctl", "restart", "singui-renew.timer")
         return
 
     periodic = Path("/etc/periodic") / interval
     if periodic.is_dir():
         atomic(periodic / "singui-renew", "#!/bin/sh\nexec " + cmd + "\n", 0o755)
-        for other in ("15min", "hourly", "daily"):
-            if other != interval:
-                unlink(periodic.parent / other / "singui-renew")
-        unlink(Path("/etc/cron.d/singui-renew"))
         if INIT == "openrc" and shutil.which("apk") and not service_path("crond").exists():
             ensure("/etc/init.d/crond", "busybox-openrc")
     else:
@@ -891,6 +951,12 @@ WantedBy=timers.target
                 ensure("crond", "cronie")
         schedule = "37 *" if ip_managed else ("37 3,15" if managed else "*/15 *")
         atomic(Path("/etc/cron.d/singui-renew"), f"{schedule} * * * root {cmd}\n", 0o644)
+    # Some systems only provide a subset of the periodic directories.
+    # Remove the previous schedule even when changing to cron.d.
+    active_dir = periodic if periodic.is_dir() else Path("/etc/cron.d")
+    for directory in renewal_directories():
+        if directory != active_dir:
+            unlink(directory / "singui-renew")
     for scheduler in ("cron", "crond", "cronie"):
         if service_path(scheduler).exists():
             active, enabled = status(scheduler)
@@ -914,6 +980,8 @@ def owns_hook(source):
 
 def sync_certificate(scheduled):
     os.environ["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    if not TLS_SOURCE.is_file():
+        fail("未配置 HTTPS 证书，请先运行 singui domain。")
     source = json.loads(TLS_SOURCE.read_text())
     if source.get("issuer") == "ip-acme":
         refresh_ip_certificate(source, CURRENT / "singui")
@@ -991,6 +1059,216 @@ def manage_node_key(action):
     print("原密钥已失效。新密钥长期有效，仅显示一次，请及时更新管理端。")
 
 
+def read_access():
+    parts = RECORD.read_text().strip().split()
+    if (
+        len(parts) not in (2, 3)
+        or not re.fullmatch("/[a-f0-9]{32}", parts[1])
+        or not 1024 <= int(parts[0]) <= 65535
+    ):
+        fail("安装记录无效")
+    port, prefix = int(parts[0]), parts[1]
+    previous = parts[2] if len(parts) == 3 else ""
+    return port, prefix, previous
+
+
+def panel_command(mode, host, port, prefix, client):
+    listen = "127.0.0.1" if mode == "local" else ("[::]" if ":" in host else "0.0.0.0")
+    tls = ["-tls-cert", ETC / "tls/cert.pem", "-tls-key", ETC / "tls/key.pem"] if mode == "https" else []
+    cmd = [
+        CURRENT / "singui",
+        "-listen",
+        f"{listen}:{port}",
+        "-base-path",
+        prefix,
+        "-core",
+        CURRENT / "sing-box",
+        "-domain",
+        host,
+        *tls,
+    ]
+    if client:
+        cmd.extend(["-client-only", NODE_KEY])
+    return cmd
+
+
+def check_certificate_source(cert, key):
+    # A deployed copy is replaced on rotation. It cannot be its own source.
+    for path in (cert, key):
+        resolved = path.resolve()
+        if (ETC / "tls" in path.parents or
+                (resolved.parent.parent == ETC and resolved.parent.name.startswith("pair."))):
+            fail("请选择原始证书和私钥，不能使用 SingUI 部署后的副本作为续期来源。")
+
+
+def select_existing(host, previous, binary):
+    candidates = list(tls_candidates())
+    if previous and previous.get("issuer") != "ip-acme":
+        candidates.append((Path(previous["cert"]), Path(previous["key"])))
+    matches = sorted(valid_certificates(binary, host, dict.fromkeys(candidates)), reverse=True)
+    if matches:
+        for number, ((_, expiry), (cert, key)) in enumerate(matches, 1):
+            date = time.strftime("%Y-%m-%d", time.gmtime(expiry))
+            print(f"{number}. {cert} · 到期 {date} UTC\n   {key}")
+        selection = ask("选择证书编号（默认 1），或输入 M 指定文件路径：").lower() or "1"
+        if selection != "m":
+            if not selection.isdecimal() or not 1 <= int(selection) <= len(matches):
+                fail("证书编号无效。")
+            return matches[int(selection) - 1][1]
+    else:
+        print("未检测到匹配证书，请手动指定文件路径。")
+    cert = Path(ask("完整 PEM 证书链的绝对路径："))
+    key = Path(ask("未加密私钥的绝对路径："))
+    return find_certificate(binary, host, (cert, key))
+
+
+def prepare_access_tls(host):
+    binary = CURRENT / "singui"
+    previous = json.loads(TLS_SOURCE.read_text()) if TLS_SOURCE.is_file() else {}
+    if ip_literal(host) is not None:
+        if not public_ip(ip_literal(host)):
+            fail("自动签发需要可从公网访问的 IPv4 或 IPv6 地址。")
+        source = ip_source(host, previous.get("email"))
+        if previous.get("issuer") == "ip-acme" and previous["domain"] == host:
+            score = tls_score(binary, host, source["cert"], source["key"])
+            if score and score[1] > time.time() + 48 * 3600:
+                return source, stage_certificate(source, binary)
+        with issue_ip(source, binary) as issued:
+            return source, stage_certificate(issued, binary)
+
+    choice = ask("1. 选择已有证书或指定文件路径\n2. 通过 Certbot 自动申请并续期\n请选择 1 或 2：")
+    if choice == "1":
+        cert, key = select_existing(host, previous, binary)
+        check_certificate_source(cert, key)
+        managed = (previous.get("managed", False) and previous.get("domain") == host
+                   and cert == LIVE / ("singui-" + host) / "fullchain.pem"
+                   and key == cert.parent / "privkey.pem")
+    elif choice == "2":
+        cert, key = issue_domain(host, None)
+        managed = True
+    else:
+        fail("未选择证书，已取消。")
+    source = {"domain": host, "cert": str(cert), "key": str(key), "managed": managed}
+    return source, stage_certificate(source, binary)
+
+
+def save_access_files():
+    # Only files SingUI can replace. Leave third-party Certbot hooks alone.
+    files = [RECORD, service_path("singui"), TLS_SOURCE, ETC / "lineage"]
+    source = json.loads(TLS_SOURCE.read_text()) if TLS_SOURCE.is_file() else {}
+    if owns_hook(source) or not (HOOK.exists() or HOOK.is_symlink()):
+        files.append(HOOK)
+    if INIT == "systemd":
+        files.extend([SYSTEMD / "singui-renew.service", SYSTEMD / "singui-renew.timer"])
+    else:
+        files.extend(directory / "singui-renew" for directory in renewal_directories())
+    saved = {}
+    for path in files:
+        if path.is_symlink():
+            fail("无法安全更新符号链接 " + str(path))
+        saved[path] = (path.read_bytes(), stat.S_IMODE(path.stat().st_mode)) if path.exists() else None
+    return saved
+
+
+def apply_access(host, port, prefix, client, source, staged):
+    saved = save_access_files()
+    old = active_pair()
+    if not old and (ETC / "tls").exists():
+        fail("证书目录不是 SingUI 管理的链接，未修改现有服务。")
+    running = status("singui")[0]
+    timer = "singui-renew.timer"
+    timer_state = None
+    if INIT == "systemd":
+        timer_state = (output("systemctl", "is-active", timer) == "active",
+                       output("systemctl", "is-enabled", timer) == "enabled")
+    # Treat terminal disconnects like Ctrl+C, including during service restart.
+    for sig in (signal.SIGHUP, signal.SIGTERM):
+        signal.signal(sig, signal.default_int_handler)
+    changed = False
+    try:
+        # The install lock prevents hooks and timers from consuming the
+        # new source before the service and its access record are committed.
+        configure_renewal(source)
+        changed = True
+        if running:
+            service("singui", "stop")
+        switch_pair(staged)
+        write_service("singui", panel_command("https", host, port, prefix, client), DATA, True)
+        reload_services()
+        service("singui", "start")
+        ready(host, port, prefix, "https")
+        atomic(RECORD, f"{port} {prefix} {host}\n")
+    except BaseException:
+        for sig in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM):
+            signal.signal(sig, signal.SIG_IGN)
+        print("切换未完成，正在恢复原访问配置。", file=sys.stderr)
+        if changed:
+            service("singui", "stop", False)
+            switch_pair(old)
+        if timer_state and not timer_state[1]:
+            run("systemctl", "disable", "--now", timer, check=False, stderr=DEVNULL)
+        for path, snapshot in saved.items():
+            if snapshot is None:
+                unlink(path)
+            elif not path.is_file() or path.read_bytes() != snapshot[0]:
+                atomic(path, *snapshot)
+        reload_services()
+        if changed and running:
+            service("singui", "start")
+        if timer_state:
+            if timer_state[1]:
+                run("systemctl", "enable", timer)
+            if timer_state[0]:
+                run("systemctl", "restart", timer)
+            elif timer_state[1]:
+                run("systemctl", "stop", timer)
+        raise
+    discard_pair(old)
+
+
+def change_domain():
+    if not (RECORD.is_file() and META.is_file() and service_path("singui").is_file()
+            and (CURRENT / "singui").is_file() and (DATA / "singui.db").is_file()):
+        fail("未找到完整的 SingUI 安装，已取消。")
+    port, prefix, previous = read_access()
+    client = bool(json.loads(META.read_text()).get("client_only"))
+    if client and not NODE_KEY.is_file():
+        fail("子节点密钥文件缺失，请先修复安装。")
+    print("当前面板地址", previous or "仅限本机", "· 端口", port)
+    if not previous:
+        print("切换后将对外监听 HTTPS，请检查防火墙。")
+    print("切换会短暂重启面板和内核。共用面板证书的入站也会使用新证书，请核对原域名和 SNI。")
+    print("自动签发需同意 Let's Encrypt 服务条款，确保公网 TCP 80 可达且空闲。")
+    args = argparse.Namespace(domain=None, ip=None, local=False, accept_http_risk=False)
+    _, host = access(args, None)
+    source, staged = prepare_access_tls(host)
+    try:
+        apply_access(host, port, prefix, client, source, staged)
+    finally:
+        discard_pair(staged)
+    display = "[" + host + "]" if ":" in host else host
+    print(f"已通过本机 HTTPS 检查。新访问地址\nhttps://{display}:{port}{prefix}/")
+    if source["managed"]:
+        print("已配置自动续期，请保持 TCP 80 可用。")
+    else:
+        print("请保持原证书的续期任务运行，SingUI 会自动同步。")
+    if client:
+        print("请在管理端更新子节点地址并重新填写现有 API Key。")
+    print("原端口、子目录和用户配置已保留。请核对订阅地址及关联入站。")
+
+
+def owns_cli(meta):
+    return (CLI.is_file() and not CLI.is_symlink() and meta.get("cli_sha256")
+            and digest(CLI) == meta["cli_sha256"])
+
+
+def remove_legacy_commands(client):
+    for action in (("uninstall", "apikey") if client else ("uninstall",)):
+        path = Path("/usr/local/sbin/singui-" + action)
+        if path.is_file() and not path.is_symlink() and path.read_bytes() == LEGACY_COMMAND.format(action).encode():
+            unlink(path)
+
+
 def install(args):
     global ORIGINAL, STANDALONE, KEEP
     upgrade = RECORD.is_file()
@@ -1003,22 +1281,18 @@ def install(args):
     previous = None
     meta = {}
     if upgrade:
-        parts = RECORD.read_text().strip().split()
-        if (
-            len(parts) not in (2, 3)
-            or not re.fullmatch("/[a-f0-9]{32}", parts[1])
-            or not 1024 <= int(parts[0]) <= 65535
-        ):
-            fail("安装记录无效")
-        port, prefix = int(parts[0]), parts[1]
-        previous = parts[2] if len(parts) == 3 else ""
+        port, prefix, previous = read_access()
         if META.exists():
             meta = json.loads(META.read_text())
             load_backup(meta)
         if args.config or args.core:
             fail("升级只复用现有版本和数据库，不能覆盖导入。")
-    elif any(p.exists() for p in [DATA / "singui.db", CURRENT, service_path("singui"), UNINSTALL, META]):
+    elif any(p.exists() for p in [DATA / "singui.db", CURRENT, service_path("singui"), META]):
         fail("发现其他 SingUI 安装，拒绝覆盖。")
+    if CLI.is_symlink() or (CLI.exists() and not owns_cli(meta)):
+        fail("命令路径已被其他程序占用或已被修改，未覆盖 " + str(CLI))
+    previous_cli = CLI.read_bytes() if CLI.is_file() else None
+    previous_meta = META.read_bytes() if META.is_file() else None
     previous_updater = save_service(UPDATER)
     if previous_updater is not None and not meta.get("updater"):
         fail("更新服务名称已被其他服务占用。")
@@ -1037,8 +1311,6 @@ def install(args):
     mode, host = access(args, previous)
     if client and mode != "https":
         fail("子节点仅支持 HTTPS。")
-    if client and not upgrade and (KEY_COMMAND.exists() or KEY_COMMAND.is_symlink()):
-        fail("子节点管理命令路径已被占用，请检查 " + str(KEY_COMMAND))
     key_file = NODE_KEY
     if client and upgrade and not args.rotate_key and not key_file.is_file():
         fail("子节点密钥文件缺失，请使用 client-only --rotate-key 生成新密钥。")
@@ -1078,7 +1350,7 @@ def install(args):
     user = account()
     release = Path(tempfile.mkdtemp(prefix="panel-", dir=str(BASE / "releases")))
     release.chmod(0o755)
-    for source in (ROOT / "singui", ROOT / "scripts/installer.py"):
+    for source in (ROOT / "singui", ROOT / "scripts/installer.py", ROOT / "scripts/renew.sh"):
         shutil.copyfile(str(source), str(release / source.name))
         (release / source.name).chmod(0o755 if source.name == "singui" else 0o644)
     expected = ""
@@ -1137,33 +1409,18 @@ def install(args):
         seed = ["-seed", release / "import.json"]
     # Check as the service identity before touching the existing service.
     as_user(release / "singui", "-check-core", "-core", release / "sing-box", *seed, timeout=30)
-    tls = []
     if mode == "https":
         tls_source = certificate(host, args, release / "singui")
-        tls = ["-tls-cert", ETC / "tls/cert.pem", "-tls-key", ETC / "tls/key.pem"]
-    listen = "127.0.0.1" if mode == "local" else ("[::]" if ":" in host else "0.0.0.0")
     bootstrap = ETC / "bootstrap"
     if not (DATA / "singui.db").exists() and not bootstrap.exists():
         atomic(bootstrap, "SINGUI_PASSWORD=" + secrets.token_hex(16) + "\n", 0o640, user.pw_gid)
     old = CURRENT.resolve() if CURRENT.exists() else None
     old_service = save_service("singui")
     old_active, old_enabled = status("singui")
-    cmd = [
-        CURRENT / "singui",
-        "-listen",
-        f"{listen}:{port}",
-        "-base-path",
-        prefix,
-        "-core",
-        CURRENT / "sing-box",
-        "-domain",
-        host,
-        *tls,
-    ]
+    cmd = panel_command(mode, host, port, prefix, client)
     api_key = ""
     old_key = None
     if client:
-        cmd.extend(["-client-only", key_file])
         if not upgrade or args.rotate_key:
             api_key = "sui_" + secrets.token_urlsafe(32)
             if upgrade and key_file.is_file():
@@ -1213,13 +1470,12 @@ def install(args):
             reload_services()
         if mode == "https":
             configure_renewal(tls_source)
-        atomic(UNINSTALL, (ROOT / "scripts/uninstall.sh").read_bytes(), 0o755)
-        if client:
-            atomic(KEY_COMMAND, """#!/bin/sh
-set -eu
-export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-exec python3 -I /opt/singui/current/installer.py apikey "$@"
-""", 0o755)
+        if not CLI.parent.is_dir():
+            CLI.parent.mkdir(parents=True)
+            CLI.parent.chmod(0o755)
+        cli = (ROOT / "scripts/cli.sh").read_bytes()
+        meta["cli_sha256"] = hashlib.sha256(cli).hexdigest()
+        atomic(CLI, cli, 0o755)
         atomic(META, json.dumps(meta))
         address = host if mode == "https" else ("ip:" + host if mode == "ip" else "")
         atomic(RECORD, f"{port} {prefix} {address}\n")
@@ -1263,11 +1519,19 @@ exec python3 -I /opt/singui/current/installer.py apikey "$@"
             for path in (DATA, ETC):
                 if path.exists():
                     shutil.move(str(path), str(failed / path.name if path == DATA else failed / "etc"))
-            unlink(UNINSTALL)
-            if client:
-                unlink(KEY_COMMAND)
             print("安装未完成，保留现场于", failed)
+        if upgrade and META.is_file() and META.read_bytes() != previous_meta:
+            if previous_meta is None:
+                unlink(META)
+            else:
+                atomic(META, previous_meta)
+        if previous_cli is not None:
+            atomic(CLI, previous_cli, 0o755)
+        elif owns_cli(meta):
+            unlink(CLI)
         raise
+    if upgrade:
+        remove_legacy_commands(client)
     if seed:
         # The database now holds the imported configuration. The seed is only read on first use.
         unlink(release / "import.json")
@@ -1281,7 +1545,7 @@ exec python3 -I /opt/singui/current/installer.py apikey "$@"
             print("请将上方 HTTPS 地址和 API Key 保存到管理端的「节点管理」。密钥具有配置权限，长期有效，仅显示一次。")
         else:
             print("保留子节点地址和密钥状态。")
-        print(f"撤销密钥可运行 sudo {KEY_COMMAND} remove，生成新密钥可运行 sudo {KEY_COMMAND} regenerate。")
+        print("撤销密钥可运行 sudo singui apikey remove，生成新密钥可运行 sudo singui apikey regenerate。")
     elif bootstrap.exists():
         print("管理员 admin")
         print("初始密码", bootstrap.read_text().strip().partition("=")[2])
@@ -1297,7 +1561,7 @@ exec python3 -I /opt/singui/current/installer.py apikey "$@"
             print(f"请放行 TCP 80 和 {port}，已配置证书自动续期。")
         else:
             print(f"请放行 TCP {port}。证书由原工具续期，请保持其续期任务运行。SingUI 会自动同步，无需重启。")
-    print("卸载：sudo /usr/local/sbin/singui-uninstall")
+    print("运行 singui 查看所有命令，更换访问域名请运行 sudo singui domain。")
 
 
 def disable_renewal():
@@ -1308,8 +1572,8 @@ def disable_renewal():
     source = json.loads(TLS_SOURCE.read_text()) if TLS_SOURCE.exists() else {}
     if owns_hook(source):
         unlink(HOOK)
-    for path in ("periodic/daily", "periodic/15min", "periodic/hourly", "cron.d"):
-        unlink(Path("/etc") / path / "singui-renew")
+    for directory in renewal_directories():
+        unlink(directory / "singui-renew")
 
 
 def standalone_tls(raw):
@@ -1448,9 +1712,8 @@ def uninstall(args):
         unlink(service_path(UPDATER))
         unlink(UPDATE_SOCKET)
     reload_services()
-    unlink(UNINSTALL)
-    if meta.get("client_only"):
-        unlink(KEY_COMMAND)
+    if owns_cli(meta):
+        unlink(CLI)
     # Preserve private data for recovery. Never recursively delete an existing installation.
     for name, path in [("data", DATA), ("etc", ETC), ("program", BASE)]:
         shutil.move(str(path), str(archive / name))
@@ -1468,9 +1731,11 @@ def uninstall(args):
 def main():
     global INIT
     os.umask(0o077)
-    parser = argparse.ArgumentParser(prog="singui-" + sys.argv[1])
-    group = parser.add_mutually_exclusive_group()
+    if len(sys.argv) < 2 or sys.argv[1] not in ("install", "uninstall", "apikey", "sync-tls", "renew", "domain"):
+        fail("请执行 singui 查看命令列表。")
+    parser = argparse.ArgumentParser(prog="singui " + sys.argv[1], allow_abbrev=False)
     if sys.argv[1] == "install":
+        group = parser.add_mutually_exclusive_group()
         parser.add_argument("role", nargs="?", choices=["client-only"])
         parser.add_argument("--client-only", action="store_true")
         parser.add_argument("--rotate-key", action="store_true")
@@ -1485,11 +1750,17 @@ def main():
         parser.add_argument("--config", action="append", type=Path)
         parser.add_argument("--accept-http-risk", action="store_true")
         parser.add_argument("--takeover", action="store_true")
+    elif sys.argv[1] == "domain":
+        parser.description = "交互式更换面板 HTTPS 域名或 IP 证书，保留端口和子目录。"
     elif sys.argv[1] == "apikey":
         parser.add_argument("action", choices=["remove", "regenerate"])
     elif sys.argv[1] == "sync-tls":
-        parser.add_argument("--scheduled", action="store_true")
-    else:
+        parser.description = "从已配置的来源同步面板证书。"
+        parser.add_argument("--scheduled", action="store_true", help=argparse.SUPPRESS)
+    elif sys.argv[1] == "renew":
+        parser.description = "检查托管证书并按需续期，外部证书仅同步。"
+    elif sys.argv[1] == "uninstall":
+        group = parser.add_mutually_exclusive_group()
         group.add_argument("--restore", action="store_true")
         group.add_argument("--keep", action="store_true")
     args = parser.parse_args(sys.argv[2:])
@@ -1498,23 +1769,29 @@ def main():
             fail("请指定正式版内核版本号或 latest，不能同时指定 --core。")
     if os.geteuid() != 0:
         fail("请使用 sudo 或 root 运行。")
-    if sys.argv[1] not in ("sync-tls", "apikey"):
+    if sys.argv[1] not in ("sync-tls", "renew", "apikey"):
         INIT = init_type()
     with open("/run/singui-install.lock", "a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             if sys.argv[1] == "sync-tls":
-                # Certbot can call the deploy hook from inside our own renewal.
-                return
-            fail("另一个安装或卸载正在运行。")
+                # The Certbot deploy hook runs inside the renewal lock.
+                if args.scheduled or os.environ.get("RENEWED_LINEAGE"):
+                    return
+            fail("安装、更新或证书操作正在运行，请稍后重试。")
         if sys.argv[1] == "install":
             install(args)
+        elif sys.argv[1] == "domain":
+            change_domain()
         elif sys.argv[1] == "apikey":
             manage_node_key(args.action)
-        elif sys.argv[1] == "sync-tls":
-            sync_certificate(args.scheduled)
-        else:
+        elif sys.argv[1] in ("sync-tls", "renew"):
+            manual_renewal = sys.argv[1] == "renew"
+            sync_certificate(manual_renewal or args.scheduled)
+            if manual_renewal or not args.scheduled:
+                print("证书检查与同步完成。")
+        elif sys.argv[1] == "uninstall":
             uninstall(args)
 
 

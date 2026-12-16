@@ -1,4 +1,4 @@
-# SingUI 0.2.3alpha 功能对照
+# SingUI 0.2.4alpha 功能对照
 
 参考 [3x-ui v3.12.0](https://github.com/MHSanaei/3x-ui/blob/v3.12.0/docs/public/openapi.json) 的 211 条路径。下表按上游路径顺序归类，同一项可对应多条路径。接口以 SingUI 的数据模型为准，现有 3x-ui 客户端需要适配。
 

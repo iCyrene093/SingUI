@@ -49,6 +49,16 @@ sudo sh SingUI-linux-amd64.run --local --core /usr/local/bin/sing-box --config /
 - **IP 签发。** 安装器通过内置 ACME 客户端向 Let’s Encrypt 申请 `shortlived` 短期 IP 证书，使用 HTTP-01 验证。请保持 TCP 80 可用。系统每小时检查一次，剩余有效期不超过 48 小时便尝试续期。签发失败不会回退到 HTTP。私有地址可指定包含对应 IP SAN 的受信任证书。
 - **续期和热加载。** 复用证书时，请保留原工具的续期任务。SingUI 不修改原始证书和私钥权限，也不需要为复用额外开放 80 端口。Certbot 部署钩子可在续期后立即同步，外部证书另有每 15 分钟一次的同步检查。校验通过后，面板自动切换证书，新连接会使用新证书，无需重启。文件更新不完整或校验失败时继续使用上一次有效的副本。
 
+### 更换面板访问地址
+
+安装或升级到 v0.2.4alpha 后，SSH 登录需要更换地址的服务器，执行 `sudo singui domain`。完整面板和 `client-only` 子节点均支持。无需重新安装，命令不会下载新的面板或内核。
+
+1. **域名访问**　输入域名，不带协议、端口或路径。选择 `1` 可从通过校验的证书中按编号选择，或输入 `M` 提供完整证书链和私钥的绝对路径。没有匹配的证书时直接提示输入路径。选择 `2` 会使用 Certbot 自动申请并配置续期。
+2. **IP 访问**　域名留空，确认探测到的公网 IP 或手动输入公网 IPv4、IPv6。面板使用短期 HTTPS 证书，每小时检查一次，剩余有效期不超过 48 小时自动续期。切换到 IP 不会启用明文访问。
+3. **检查结果**　自动签发前，请确保 DNS 和公网 TCP 80 满足上方要求。新证书通过校验后，面板和内核会短暂重启。命令通过本机 HTTPS 检查后显示完整新地址。请从客户端验证 DNS、端口和防火墙。如启动或检查失败，命令会尝试还原原有证书、续期任务和服务配置。
+
+切换保留访问端口、子目录、管理员、用户和 API Key。原来仅本机访问的面板会改为对外监听 HTTPS。切换子节点后，请在管理端更新节点地址并重新填写原密钥。共享 `/etc/singui/tls/` 的入站会读取新证书，原有 SNI、节点域名和自定义订阅服务地址不会自动改写。若要保留入站的旧域名，请提前为该入站配置独立证书和续期任务。
+
 ### 管理员账户
 
 点击「修改用户名」，输入新用户名和当前密码。用户名区分大小写，长度为 3–32 个字符，允许汉字、字母、数字及 `.`、`_`、`-`，不能以符号开头。保存后所有设备都会退出登录，请使用新用户名和原密码重新登录。旧用户名失效，重启或升级会保留新用户名。更改用户名后仍应使用独立的强密码。
@@ -69,7 +79,7 @@ sudo sh SingUI-linux-amd64.run --local --core /usr/local/bin/sing-box --config /
 ## 卸载与恢复
 
 ```sh
-sudo /usr/local/sbin/singui-uninstall
+sudo singui uninstall
 ```
 
 指定 `--restore` 可直接恢复安装前的程序、配置、服务运行和自启动状态。若安装前没有内核，卸载后也不留运行中的内核。备份有完整性校验。来自 0.0.1alpha 的旧安装没有接管前的快照，只能保留当前内核或通过已有的外部备份恢复。
@@ -80,6 +90,8 @@ sudo /usr/local/sbin/singui-uninstall
 
 ## 运行与维护
 
+执行 `singui` 或 `singui help` 可查看命令，`singui version` 显示面板版本。如果环境中找不到命令，请使用完整路径 `/usr/local/bin/singui`。从旧版升级时，原有的卸载和子节点密钥命令分别迁移到 `singui uninstall` 和 `singui apikey`，自定义脚本请同步调整。
+
 程序在 `/opt/singui/current`，数据库在 `/var/lib/singui/singui.db`，安装记录在 `/etc/singui`。证书来源记录在 `/etc/singui/tls-source.json`。systemd 使用 `singui-renew.timer`，其他系统使用 cron 或周期任务，请确保调度服务运行。systemd 每天检查两次托管的域名证书，每小时检查一次托管的 IP 证书。
 
 ```sh
@@ -87,7 +99,9 @@ sudo systemctl status singui
 sudo journalctl -u singui -n 100
 sudo systemctl list-timers singui-renew.timer
 # 立即从记录的来源同步证书
-sudo python3 -I /opt/singui/current/installer.py sync-tls
+sudo singui sync-tls
+# 按需续期托管证书，外部证书仅同步
+sudo singui renew
 # 仅对 Certbot 管理的域名证书测试续期
 sudo certbot renew --dry-run --cert-name singui-panel.example.com
 ```
@@ -222,9 +236,9 @@ rules:
 
 ```sh
 # 仅撤销
-sudo /usr/local/sbin/singui-apikey remove
+sudo singui apikey remove
 # 重新生成，自动撤销旧密钥
-sudo /usr/local/sbin/singui-apikey regenerate
+sudo singui apikey regenerate
 ```
 
 节点地址支持域名和 IP，例如 `https://192.0.2.1:8443/panel/` 或 `https://[2001:db8::1]:8443/panel/`。证书必须包含对应的域名或 IP 地址。公有 CA 证书通常无需填写 CA 字段。

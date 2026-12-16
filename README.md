@@ -1,6 +1,6 @@
 # SingUI
 
-SingUI 是轻量的 sing-box 管理面板，支持多节点管理、端口转发、用户配额与自动重置、订阅、路由和 DNS 配置。当前版本 **0.2.3alpha**，建议先在测试环境使用。
+SingUI 是轻量的 sing-box 管理面板，支持多节点管理、端口转发、用户配额与自动重置、订阅、路由和 DNS 配置。当前版本 **0.2.4alpha**，建议先在测试环境使用。
 
 ## 一键安装
 
@@ -22,6 +22,16 @@ curl -fsSL https://raw.githubusercontent.com/iCyrene093/SingUI/main/install.sh |
 
 首次安装会备份并复用已有 sing-box 和配置。仅在未找到内核时下载最新正式版。完整面板请保存终端输出的管理地址和初始密码。首次登录使用 `admin`，可在「面板设置 → 账户安全」修改用户名和密码。
 
+## 命令行管理
+
+安装或升级后，直接执行 `singui` 查看命令列表。完整面板和子节点均可在服务器终端更换 HTTPS 访问地址。
+
+```sh
+sudo singui domain
+```
+
+输入域名后，可选择已有证书、指定证书路径或由 Certbot 自动申请。域名留空并确认公网 IP 后，自动签发、部署和续期 IP 证书。切换会短暂重启服务，保留端口、子目录、账户和密钥。[查看切换说明](docs/guide.md#更换面板访问地址)
+
 ## 在线更新
 
 从 v0.2.1alpha 起，在「面板设置」或「核心管理」点击「检查更新」，核对版本和变更后确认安装。远程更新可在「节点管理 → 查看详情」操作，需要配置权限。更新会短暂中断连接，保留 sing-box 版本、配置和 API Key。
@@ -36,10 +46,10 @@ curl -fsSL https://raw.githubusercontent.com/iCyrene093/SingUI/main/install.sh |
 
 ```sh
 # 撤销当前密钥，停用远程管理
-sudo /usr/local/sbin/singui-apikey remove
+sudo singui apikey remove
 
 # 生成新密钥并立即替换旧密钥
-sudo /usr/local/sbin/singui-apikey regenerate
+sudo singui apikey regenerate
 ```
 
 撤销密钥不会中断入站和订阅。重新生成后，请保存终端显示的新密钥并更新管理端。已是 root 时可省略 `sudo`。
@@ -55,9 +65,9 @@ sudo /usr/local/sbin/singui-apikey regenerate
 ## 卸载
 
 ```sh
-sudo /usr/local/sbin/singui-uninstall
+sudo singui uninstall
 ```
 
 按提示恢复安装前的版本和配置，或保留当前内核与生效配置，作为独立服务运行。已是 root 时可省略 `sudo`。
 
-[系统支持与使用指南](docs/guide.md) · [功能对照](docs/feature-matrix.md) · [离线预览](https://github.com/iCyrene093/SingUI/releases/download/v0.2.3alpha/SingUI-preview.html) · [下载与更新](https://github.com/iCyrene093/SingUI/releases) · [GPL-3.0-or-later](LICENSE)
+[系统支持与使用指南](docs/guide.md) · [功能对照](docs/feature-matrix.md) · [离线预览](https://github.com/iCyrene093/SingUI/releases/download/v0.2.4alpha/SingUI-preview.html) · [下载与更新](https://github.com/iCyrene093/SingUI/releases) · [GPL-3.0-or-later](LICENSE)
