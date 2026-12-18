@@ -1,6 +1,6 @@
 # SingUI
 
-SingUI 是轻量的 sing-box 管理面板，支持多节点管理、端口转发、用户配额与自动重置、订阅、路由和 DNS 配置。当前版本 **0.2.4alpha**，建议先在测试环境使用。
+SingUI 是轻量的 sing-box 管理面板，支持多节点管理、端口转发、用户配额与自动重置、订阅、路由和 DNS 配置。当前版本 **0.2.5alpha**，建议先在测试环境使用。
 
 ## 一键安装
 
@@ -70,4 +70,4 @@ sudo singui uninstall
 
 按提示恢复安装前的版本和配置，或保留当前内核与生效配置，作为独立服务运行。已是 root 时可省略 `sudo`。
 
-[系统支持与使用指南](docs/guide.md) · [功能对照](docs/feature-matrix.md) · [离线预览](https://github.com/iCyrene093/SingUI/releases/download/v0.2.4alpha/SingUI-preview.html) · [下载与更新](https://github.com/iCyrene093/SingUI/releases) · [GPL-3.0-or-later](LICENSE)
+[系统支持与使用指南](docs/guide.md) · [功能对照](docs/feature-matrix.md) · [离线预览](https://github.com/iCyrene093/SingUI/releases/download/v0.2.5alpha/SingUI-preview.html) · [下载与更新](https://github.com/iCyrene093/SingUI/releases) · [GPL-3.0-or-later](LICENSE)

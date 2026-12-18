@@ -139,7 +139,7 @@ func (snap snapshot) validate() error {
 	}
 	// loadBot scans this row as an integer, not as JSON.
 	if raw, ok := snap.Values["tgOffset"]; ok {
-		if _, err := strconv.ParseInt(string(raw), 10, 64); err != nil {
+		if offset, err := strconv.ParseInt(string(raw), 10, 64); err != nil || offset < 0 {
 			return errors.New("备份中的 Telegram 更新偏移量无效")
 		}
 	}
@@ -149,6 +149,19 @@ func (snap snapshot) validate() error {
 	for key, dst := range fields {
 		if data, ok := snap.Values[key]; ok && json.Unmarshal(data, dst) != nil {
 			return errors.New("备份数据无效 · " + key)
+		}
+	}
+	if err := p.bot.config.validate(); err != nil {
+		return err
+	}
+	for _, used := range p.usage {
+		if used < 0 {
+			return errors.New("备份中的总流量无效")
+		}
+	}
+	for id, up := range p.uploaded {
+		if up < 0 || up > p.usage[id] {
+			return errors.New("备份中的上传流量无效")
 		}
 	}
 	return p.cfg.prepare()

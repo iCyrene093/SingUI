@@ -104,6 +104,18 @@ export type Config = {
   Final: string;
 };
 export type Point = { Time: number; Up: number; Down: number };
+export function validSeries(series: Point[]) {
+  return (
+    Array.isArray(series) &&
+    series.every(
+      (point) =>
+        point &&
+        Number.isFinite(point.Time) &&
+        Number.isFinite(point.Up) &&
+        Number.isFinite(point.Down),
+    )
+  );
+}
 export type Grant = {
   ID: string;
   Name: string;

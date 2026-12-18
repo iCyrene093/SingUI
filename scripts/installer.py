@@ -365,7 +365,7 @@ case "$1" in
  start) start-stop-daemon --start --oknodo --background --make-pidfile --pidfile "$pid" --chuid {identity}:{identity} --chdir {work} --startas {command[0]} -- {" ".join(map(str, command[1:]))} ;;
  stop) start-stop-daemon --stop --oknodo --retry TERM/25/KILL/5 --remove-pidfile --pidfile "$pid" --user {identity} ;;
  restart) "$0" stop; "$0" start ;;
- status) start-stop-daemon --status --pidfile "$pid" --user singui ;;
+ status) start-stop-daemon --status --pidfile "$pid" --user {identity} ;;
  *) exit 2 ;;
 esac
 """

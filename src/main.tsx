@@ -48,6 +48,7 @@ import {
   duration,
   newIn,
   newUser,
+  validSeries,
   type State,
   type Config,
   type Dialog,
@@ -179,6 +180,43 @@ function Login({ refresh, notice }: { refresh: () => void; notice: string }) {
     </div>
   );
 }
+// A metrics response omits Config. Validate its meter table against the
+// exact configuration still on screen before replacing any live values.
+function completeRemoteState(data: State, config: Config | null) {
+  const meter = (id: string) => {
+    const value = data.Usage?.[id];
+    return (
+      Number.isFinite(value?.Used) &&
+      Number.isFinite(value?.Live) &&
+      Number.isFinite(value?.Up)
+    );
+  };
+  return (
+    !!data.Remote &&
+    Number.isInteger(data.Version) &&
+    !!data.Metric &&
+    [
+      data.Metric.Time,
+      data.Metric.CPU,
+      data.Metric.Total,
+      data.Metric.Memory,
+      data.Metric.Up,
+      data.Metric.Down,
+    ].every(Number.isFinite) &&
+    validSeries(data.Series) &&
+    !!data.Usage &&
+    !!config &&
+    config.Version === data.Version &&
+    Array.isArray(config.Inbounds) &&
+    Array.isArray(config.Users) &&
+    Array.isArray(config.Outbounds) &&
+    Array.isArray(config.Rules) &&
+    Array.isArray(config.DNS?.servers) &&
+    config.Users.every((u) => Array.isArray(u?.Inbounds) && meter(u.ID)) &&
+    config.Inbounds.every((i) => i && meter(i.ID))
+  );
+}
+
 function App() {
   const [s, set] = useState<State | null>(null),
     [login, auth] = useState<string | null>(null),
@@ -195,7 +233,7 @@ function App() {
     [offline, fail] = useState("");
   const tid = useRef<number>(0),
     request = useRef<AbortController | null>(null),
-    version = useRef(0),
+    loadedConfig = useRef<Config | null>(null),
     nodesVersion = useRef<string | undefined>(undefined),
     working = useRef(false);
   const toast = (str: string) => {
@@ -211,7 +249,7 @@ function App() {
       const { signal } = controller;
       request.current = controller;
       try {
-        full = full || !version.current;
+        full = full || !loadedConfig.current;
         let data = await api<State>(
           (full ? "state" : "metrics") + "?hours=" + hours,
           undefined,
@@ -219,7 +257,7 @@ function App() {
         );
         if (
           !full &&
-          (version.current !== data.Version ||
+          (loadedConfig.current?.Version !== data.Version ||
             nodesVersion.current !== data.NodeVersion)
         ) {
           full = true;
@@ -228,33 +266,10 @@ function App() {
         if (signal.aborted) return;
         if (
           remoteMode &&
-          (!data.Remote ||
-            !Number.isInteger(data.Version) ||
-            !data.Usage ||
-            !data.Metric ||
-            !Array.isArray(data.Series) ||
-            data.Series.some(
-              (point) =>
-                !point ||
-                !Number.isFinite(point.Time) ||
-                !Number.isFinite(point.Up) ||
-                !Number.isFinite(point.Down),
-            ) ||
-            (full &&
-              (!data.Config ||
-                !Array.isArray(data.Config.Inbounds) ||
-                !Array.isArray(data.Config.Users) ||
-                !Array.isArray(data.Config.Outbounds) ||
-                !Array.isArray(data.Config.Rules) ||
-                data.Config.Version !== data.Version ||
-                !Array.isArray(data.Config.DNS?.servers) ||
-                data.Config.Users.some(
-                  (u) => !Array.isArray(u?.Inbounds) || !data.Usage[u.ID],
-                ) ||
-                data.Config.Inbounds.some((i) => !i || !data.Usage[i.ID]))))
+          !completeRemoteState(data, full ? data.Config : loadedConfig.current)
         )
           throw Error("受管面板状态不完整，请检查节点版本");
-        version.current = data.Version;
+        if (full) loadedConfig.current = data.Config;
         nodesVersion.current = data.NodeVersion;
         set((prev) => ({ ...prev, ...data }));
         fail("");
@@ -270,7 +285,7 @@ function App() {
   const signOut = useCallback((message = "") => {
     request.current?.abort();
     request.current = null;
-    version.current = 0;
+    loadedConfig.current = null;
     set(null);
     auth(message);
     open(null);

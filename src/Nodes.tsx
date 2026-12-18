@@ -12,6 +12,7 @@ import {
   bytes,
   matches,
   remoteMode,
+  validSeries,
   workspace,
 } from "./model";
 import {
@@ -101,7 +102,7 @@ function Plot({
   name: string;
   format: (n: number) => string;
 }) {
-  const max = Math.max(1, ...values);
+  const max = values.reduce((peak, v) => Math.max(peak, v), 1);
   return (
     <div className="stack curveBox">
       <div className="row between">
@@ -136,7 +137,28 @@ export function Health({ ui }: { ui: UI }) {
   usePoll<Stats>(
     "health?hours=" + hours,
     remoteMode ? 10000 : 60000,
-    update,
+    (data) => {
+      if (
+        !Array.isArray(data?.Samples) ||
+        !data.Samples.every(
+          (s) =>
+            s &&
+            [s.Time, s.Memory, s.CPU, s.Connections, s.Users].every(
+              Number.isFinite,
+            ),
+        ) ||
+        (data.Networks != null &&
+          (!Array.isArray(data.Networks) ||
+            data.Networks.some(
+              (n) => !n || (n.Addresses != null && !Array.isArray(n.Addresses)),
+            ))) ||
+        (data.Certificate?.Names != null &&
+          !Array.isArray(data.Certificate.Names))
+      ) {
+        throw Error("节点资源数据不完整");
+      }
+      update(data);
+    },
     ui.toast,
   );
   useEffect(() => {
@@ -467,26 +489,35 @@ function NodeDetail({ node, status }: { node: Remote; status: Status }) {
     [data, show] = useState<Summary>(),
     [error, fail] = useState("");
   useEffect(() => {
-    let active = true;
-    api<{ Data: Summary }>("node", {
-      Op: "summary",
-      Node: refNode(node),
-      Hours: hours,
-    })
+    const controller = new AbortController();
+    const { signal } = controller;
+    api<{ Data: Summary }>(
+      "node",
+      {
+        Op: "summary",
+        Node: refNode(node),
+        Hours: hours,
+      },
+      signal,
+    )
       .then(({ Data: d }) => {
-        if (!Array.isArray(d?.Series) || !Array.isArray(d?.Inbounds))
+        if (
+          !validSeries(d?.Series) ||
+          !Array.isArray(d?.Inbounds) ||
+          d.Inbounds.some(
+            (i) => !i || typeof i.Name !== "string" || !Number.isFinite(i.Used),
+          )
+        )
           throw Error("节点数据无效");
-        if (active) {
+        if (!signal.aborted) {
           show(d);
           fail("");
         }
       })
       .catch((e) => {
-        if (active) fail(e.message);
+        if (!signal.aborted) fail(e.message);
       });
-    return () => {
-      active = false;
-    };
+    return () => controller.abort();
   }, [node.ID, node.Revision, hours, status.Checked]);
   return (
     <div className="nodeDetail stack">

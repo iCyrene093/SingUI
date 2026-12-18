@@ -36,8 +36,13 @@ func (p *Panel) sample() sample {
 }
 func (p *Panel) health(hours int64) Object {
 	hist := []sample{}
-	start := time.Now().Unix() - hours*3600
-	rows, err := p.db.Query("SELECT MAX(t),AVG(cpu),AVG(mem),MAX(conns),MAX(users) FROM samples WHERE t>$1 GROUP BY (t-$2)/$3 ORDER BY MAX(t)", start, start, hours*60)
+	// The live sample owns the last timestamp, including after a clock correction.
+	now := p.sample()
+	if p.demo {
+		return Object{"Samples": []sample{now}, "Platform": "linux / amd64", "CPUs": 4}
+	}
+	start := now.Time - hours*3600
+	rows, err := p.db.Query("SELECT MAX(t),AVG(cpu),AVG(mem),MAX(conns),MAX(users) FROM samples WHERE t>$1 AND t<$2 GROUP BY (t-$1)/$3 ORDER BY MAX(t)", start, now.Time, hours*60)
 	if err == nil {
 		defer rows.Close()
 		for rows.Next() {
@@ -47,10 +52,7 @@ func (p *Panel) health(hours int64) Object {
 			}
 		}
 	}
-	data := Object{"Samples": append(hist, p.sample()), "Platform": runtime.GOOS + " / " + runtime.GOARCH, "CPUs": runtime.NumCPU()}
-	if p.demo {
-		return Object{"Samples": []sample{p.sample()}, "Platform": "linux / amd64", "CPUs": 4}
-	}
+	data := Object{"Samples": append(hist, now), "Platform": runtime.GOOS + " / " + runtime.GOARCH, "CPUs": runtime.NumCPU()}
 	interfaces, _ := net.Interfaces()
 	var networks []Object
 	for _, iface := range interfaces {

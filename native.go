@@ -89,6 +89,44 @@ func sameJSON(a, b any) bool {
 	return bytes.Equal(x, y)
 }
 
+// Reserve explicit tags before naming anonymous entries. Endpoints share
+// the outbound namespace, and a later tag can already use our default name.
+func assignImportTags(items []Object, prefix string, endpoints []any) error {
+	used := make(map[string]bool, len(items)+len(endpoints))
+	for _, v := range endpoints {
+		e, _ := v.(Object)
+		used[str(e, "tag")] = true
+	}
+	for _, item := range items {
+		if item == nil {
+			return errors.New("原配置包含空的 DNS 或出站条目")
+		}
+		tag, valid := item["tag"].(string)
+		if !valid && item["tag"] != nil {
+			return errors.New("DNS 和出站的 tag 必须为字符串")
+		}
+		if tag != "" {
+			if used[tag] {
+				return fmt.Errorf("原配置的 tag 重复 · %s", tag)
+			}
+			used[tag] = true
+		}
+	}
+	for j, item := range items {
+		if str(item, "tag") != "" {
+			continue
+		}
+		base := fmt.Sprintf("import-%s-%d", prefix, j)
+		tag := base
+		for k := 1; used[tag]; k++ {
+			tag = fmt.Sprintf("%s-%d", base, k)
+		}
+		item["tag"] = tag
+		used[tag] = true
+	}
+	return nil
+}
+
 func importNative(raw Object, host string) (Config, error) {
 	c := initial()
 	if host != "" {
@@ -107,17 +145,15 @@ func importNative(raw Object, host string) (Config, error) {
 	}
 	if dns, ok := raw["dns"].(Object); ok {
 		if ss, ok := dns["servers"].([]any); ok && len(ss) > 0 {
+			servers := make([]Object, len(ss))
 			for k, s := range ss {
-				server, valid := s.(Object)
-				if !valid {
-					return c, errors.New("DNS 服务器格式无效")
-				}
-				if str(server, "tag") == "" {
-					server["tag"] = fmt.Sprintf("import-dns-%d", k)
-				}
+				servers[k], _ = s.(Object)
+			}
+			if err := assignImportTags(servers, "dns", nil); err != nil {
+				return c, err
 			}
 			if str(dns, "final") == "" {
-				dns["final"] = ss[0].(Object)["tag"]
+				dns["final"] = servers[0]["tag"]
 			}
 			c.DNS = dns
 			delete(raw, "dns")
@@ -135,13 +171,11 @@ func importNative(raw Object, host string) (Config, error) {
 	} else {
 		n.ImplicitDNS = true
 	}
+	endpoints, _ := raw["endpoints"].([]any)
+	if err := assignImportTags(out, "out", endpoints); err != nil {
+		return c, err
+	}
 	for j, o := range out {
-		if o == nil {
-			return c, errors.New("出站配置格式无效")
-		}
-		if str(o, "tag") == "" {
-			o["tag"] = fmt.Sprintf("import-out-%d", j)
-		}
 		if j == 0 {
 			c.Final = str(o, "tag")
 		}

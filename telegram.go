@@ -67,15 +67,47 @@ func (p *Panel) loadBot() error {
 	if err != nil {
 		return err
 	}
+	// A damaged optional integration must not keep the panel offline. Leave
+	// the stored values untouched until an administrator saves a replacement.
+	disable := func(reason string) {
+		p.bot.config = botSettings{Version: p.bot.config.Version}
+		p.bot.offset = 0
+		p.logs.WriteMessage(sb.LevelWarn, "已暂停 Telegram 机器人，请重新配置 · "+reason)
+	}
 	if err = json.Unmarshal(raw, &p.bot.config); err != nil {
+		disable("设置格式无效")
+		return nil
+	}
+	if err = p.bot.config.validate(); err != nil {
+		disable(err.Error())
+		return nil
+	}
+	err = p.db.QueryRow("SELECT v FROM kv WHERE k='tgOffset'").Scan(&raw)
+	if err == sql.ErrNoRows {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
-	err = p.db.QueryRow("SELECT v FROM kv WHERE k='tgOffset'").Scan(&p.bot.offset)
-	if err != nil && err != sql.ErrNoRows {
-		return err
+	if p.bot.offset, err = strconv.ParseInt(string(raw), 10, 64); err != nil || p.bot.offset < 0 {
+		disable("更新偏移量无效")
 	}
 	return nil
 }
+
+func (c botSettings) validate() error {
+	if c.Token != "" && !tokenPattern.MatchString(c.Token) {
+		return errors.New("请检查机器人令牌格式")
+	}
+	if c.Enabled && (!chatPattern.MatchString(c.ChatID) || c.Token == "") {
+		return errors.New("请提供有效令牌及管理员私聊 ID")
+	}
+	if c.Every != 0 && c.Every != 1 && c.Every != 6 && c.Every != 24 {
+		return errors.New("推送间隔无效")
+	}
+	return nil
+}
+
 func (p *Panel) saveBot(c botSettings) error {
 	if p.demo {
 		return errors.New("演示模式禁止配置真实机器人")
@@ -93,14 +125,8 @@ func (p *Panel) saveBot(c botSettings) error {
 	if !c.Enabled && c.ChatID == "" {
 		c.Token = ""
 	}
-	if c.Token != "" && !tokenPattern.MatchString(c.Token) {
-		return errors.New("请检查机器人令牌格式")
-	}
-	if c.Enabled && (!chatPattern.MatchString(c.ChatID) || c.Token == "") {
-		return errors.New("请提供有效令牌及管理员私聊 ID")
-	}
-	if c.Every != 0 && c.Every != 1 && c.Every != 6 && c.Every != 24 {
-		return errors.New("推送间隔无效")
+	if err := c.validate(); err != nil {
+		return err
 	}
 	c.Version++
 	offset := b.offset
