@@ -1,5 +1,6 @@
 import { PanelUpdate } from "./PanelUpdate";
 import { tr } from "./i18n";
+import { usePoll } from "./usePoll";
 import {
   ActivityView,
   UserTools,
@@ -12,7 +13,7 @@ import { Balances, RuleTools, OutTools, ImportCore } from "./NetworkTools";
 import { Notifications } from "./Notifications";
 import { Access } from "./Access";
 import { Telegram } from "./Telegram";
-import { useState, useEffect, type ReactNode } from "react";
+import { useState, useEffect, useMemo, type ReactNode } from "react";
 import {
   Search,
   ChevronRight,
@@ -142,6 +143,12 @@ export function Inbounds({ ui, home = false }: { ui: UI; home?: boolean }) {
     window.addEventListener("click", clear);
     return () => window.removeEventListener("click", clear);
   }, []);
+  const memberCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const user of c.Users)
+      for (const id of user.Inbounds) counts.set(id, (counts.get(id) ?? 0) + 1);
+    return counts;
+  }, [c.Users]);
   const rows = home
     ? c.Inbounds.slice(0, 5)
     : c.Inbounds.filter(
@@ -221,7 +228,6 @@ export function Inbounds({ ui, home = false }: { ui: UI; home?: boolean }) {
           </thead>
           <tbody>
             {rows.map((i) => {
-              const users = c.Users.filter((u) => u.Inbounds.includes(i.ID));
               const edit = () => open({ kind: "in", item: i });
               return (
                 <tr key={i.ID}>
@@ -265,7 +271,7 @@ export function Inbounds({ ui, home = false }: { ui: UI; home?: boolean }) {
                           className={"dot " + (s.Online?.[i.ID] ? "" : "off")}
                         />
                         {s.Online?.[i.ID] || 0}
-                        <span>/ {users.length}</span>
+                        <span>/ {memberCounts.get(i.ID) ?? 0}</span>
                       </button>
                     )}
                   </td>
@@ -397,7 +403,11 @@ export function Users({ ui, sub }: { ui: UI; sub: boolean }) {
     [group, setGroup] = useState(""),
     [picked, pick] = useState<string[]>([]),
     [active, select] = useState("");
-  const selected = (id: string) => picked.includes(id);
+  const selected = useMemo(() => new Set(picked), [picked]);
+  useEffect(() => {
+    if (group && !c.Groups?.includes(group)) setGroup("");
+    if (filter && !c.Inbounds.some((i) => i.ID === filter)) by("");
+  }, [c.Groups, c.Inbounds, group, filter]);
   const rows = c.Users.filter(
     (u) =>
       matches(q, u.Name, u.UUID, u.Note, u.TelegramID, u.Token) &&
@@ -446,12 +456,14 @@ export function Users({ ui, sub }: { ui: UI; sub: boolean }) {
         </select>
         <select
           aria-label={tr("用户状态")}
-          value={tr(status)}
+          value={status}
           onChange={(e) => choose(e.target.value)}
         >
           <option value="">{tr("全部状态")}</option>
           {["在线", "离线", "已停用", "已过期", "已超额", "未绑定"].map((v) => (
-            <option key={v}>{v}</option>
+            <option key={v} value={v}>
+              {tr(v)}
+            </option>
           ))}
         </select>
         <small>共 {rows.length} 人</small>
@@ -461,7 +473,7 @@ export function Users({ ui, sub }: { ui: UI; sub: boolean }) {
       ) : (
         <UserTools
           ui={ui}
-          rows={rows.filter((u) => selected(u.ID))}
+          rows={rows.filter((u) => selected.has(u.ID))}
           key={c.Version}
         />
       )}
@@ -482,7 +494,9 @@ export function Users({ ui, sub }: { ui: UI; sub: boolean }) {
                   <input
                     type="checkbox"
                     aria-label="全选筛选结果"
-                    checked={!!rows.length && rows.every((u) => selected(u.ID))}
+                    checked={
+                      !!rows.length && rows.every((u) => selected.has(u.ID))
+                    }
                     onChange={(e) =>
                       pick(e.target.checked ? rows.map((u) => u.ID) : [])
                     }
@@ -508,7 +522,7 @@ export function Users({ ui, sub }: { ui: UI; sub: boolean }) {
                       <input
                         type="checkbox"
                         aria-label={"选择 " + u.Name}
-                        checked={selected(u.ID)}
+                        checked={selected.has(u.ID)}
                         onChange={(e) =>
                           pick(
                             e.target.checked
@@ -867,11 +881,12 @@ export function Logs({ ui }: { ui: UI }) {
   const [list, put] = useState<Entry[]>([]),
     [q, set] = useState(""),
     [level, choose] = useState("");
-  useEffect(() => {
-    api<Entry[]>("logs")
-      .then((v) => put(v.reverse()))
-      .catch((e) => ui.toast(e.message));
-  }, [ui.s.Metric.Time, ui.busy]);
+  usePoll<Entry[]>(
+    ui.busy ? null : "logs",
+    5000,
+    (data) => put(data.reverse()),
+    ui.toast,
+  );
   const rows = list.filter(
     (l) => (!level || l.Level === level) && matches(q, l.Message),
   );
@@ -996,6 +1011,7 @@ export function System({ ui, core }: { ui: UI; core: boolean }) {
             <h2>{tr("内核配置")}</h2>
             <button
               className="btn"
+              disabled={!raw}
               onClick={() => download("config.json", raw)}
             >
               <Download />
@@ -1084,7 +1100,9 @@ export function System({ ui, core }: { ui: UI; core: boolean }) {
               value={data.Level}
               onChange={(e) => set({ ...data, Level: e.target.value })}
             >
-              {["debug", "info", "warn", "error"].map((l) => (
+              {Array.from(
+                new Set(["debug", "info", "warn", "error", c.Level]),
+              ).map((l) => (
                 <option key={l}>{l}</option>
               ))}
             </select>

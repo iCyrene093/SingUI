@@ -886,25 +886,37 @@ function Share({ u, ui }: { u: User; ui: UI }) {
     [links, put] = useState<string[]>([]),
     [index, choose] = useState(0);
   const path = "./sub/" + u.Token;
-  const url = new URL(
-    path,
-    c.BaseURL
-      ? c.BaseURL.replace(/\/$/, "") + "/"
-      : s.Remote
-        ? s.Remote.URL + "/"
-        : document.baseURI,
-  ).href;
   useEffect(() => {
+    const controller = new AbortController();
     fetch(
       s.Demo
         ? path + "?format=raw"
         : apiPath("share?id=" + encodeURIComponent(u.ID) + "&format=raw"),
+      { signal: controller.signal },
     )
       .then(async (r) => {
-        if (r.ok) put((await r.text()).split("\n"));
+        if (controller.signal.aborted) return;
+        if (r.status === 401) window.dispatchEvent(new Event("unauthorized"));
+        if (r.ok) {
+          const list = (await r.text()).split("\n").filter(Boolean);
+          if (!controller.signal.aborted) put(list);
+        } else if (r.status !== 404) throw Error();
       })
-      .catch(() => ui.toast("获取分享链接失败"));
+      .catch(() => {
+        if (!controller.signal.aborted) ui.toast("获取分享链接失败");
+      });
+    return () => controller.abort();
   }, [u.Token, u.ID, s.Demo]);
+  const base = c.BaseURL || s.Remote?.URL;
+  let url: string;
+  try {
+    url = new URL(
+      path,
+      base ? base.replace(/\/+$/, "") + "/" : document.baseURI,
+    ).href;
+  } catch {
+    return <Empty>请检查订阅服务地址。</Empty>;
+  }
   const value =
     format === "node"
       ? links[index]
@@ -1050,7 +1062,11 @@ function Find({ ui }: { ui: UI }) {
     <div
       className="stack"
       onKeyDown={(e) => {
-        if (e.key === "Enter") {
+        if (
+          e.key === "Enter" &&
+          e.target instanceof HTMLInputElement &&
+          !e.nativeEvent.isComposing
+        ) {
           e.preventDefault();
           results[0]?.fn();
         }
@@ -1117,7 +1133,7 @@ export function Dialogs({ ui, d }: { ui: UI; d: Dialog }) {
     [r, changeRule] = useState<Rule>(d.item),
     [first, setFirst] = useState(""),
     [firstKeys, setFirstKeys] = useState<Record<string, string>>({}),
-    [raw, put] = useState(JSON.stringify(d.item, null, 2)),
+    [raw, put] = useState(() => JSON.stringify(d.item, null, 2)),
     [error, fail] = useState("");
   const [portError, setPortError] = useState("");
   const modal = useRef<HTMLFormElement>(null);
@@ -1236,6 +1252,8 @@ export function Dialogs({ ui, d }: { ui: UI; d: Dialog }) {
         case "password": {
           const data = Object.fromEntries(new FormData(e.currentTarget));
           if (data.New !== data.Repeat) throw Error("两次新密码不一致");
+          const size = new TextEncoder().encode(String(data.New)).length;
+          if (size < 12 || size > 72) throw Error("新密码需为 12 至 72 字节");
           await action(
             "password",
             {
@@ -1249,7 +1267,7 @@ export function Dialogs({ ui, d }: { ui: UI; d: Dialog }) {
         }
       }
     } catch (err) {
-      if (err instanceof PortError) {
+      if (k === "in" && err instanceof PortError) {
         setPortError(err.message);
         modal.current
           ?.querySelector<HTMLInputElement>('[name="Port"]')
@@ -1297,7 +1315,12 @@ export function Dialogs({ ui, d }: { ui: UI; d: Dialog }) {
     case "share":
       title = "订阅与分享 · " + u.Name;
       save = "";
-      body = <Share u={u} ui={ui} />;
+      body =
+        c.Version === s.Config.Version ? (
+          <Share u={u} ui={ui} />
+        ) : (
+          <Empty>配置已更改，请重新打开分享窗口。</Empty>
+        );
       break;
     case "members":
       title = i.Name + " · 关联用户";
@@ -1500,7 +1523,8 @@ export function Dialogs({ ui, d }: { ui: UI; d: Dialog }) {
                 name={k}
                 key={k}
                 required
-                minLength={j ? 12 : 1}
+                minLength={1}
+                title={j ? "12 至 72 字节" : undefined}
                 autoComplete={j ? "new-password" : "current-password"}
               />
             </label>
@@ -1638,7 +1662,14 @@ function EndpointForm({
         value={String(o?.[k] ?? "")}
         placeholder={placeholder}
         onChange={(e) =>
-          data({ [k]: type === "number" ? +e.target.value : e.target.value })
+          data({
+            [k]:
+              type === "number"
+                ? e.target.value === ""
+                  ? undefined
+                  : e.target.valueAsNumber
+                : e.target.value,
+          })
         }
       />
     </label>
@@ -1698,7 +1729,13 @@ function EndpointForm({
           {!group && t !== "local" && (
             <>
               {field("server", "服务器地址", true)}
-              {field("server_port", "端口", true, "number")}
+              {field(
+                "server_port",
+                "端口",
+                !dns,
+                "number",
+                dns ? "留空使用默认端口" : "",
+              )}
             </>
           )}
           {["vless", "vmess", "tuic"].includes(t) &&

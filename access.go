@@ -265,19 +265,20 @@ func (p *Panel) nodeSummary(r *http.Request, hours int64) Object {
 	g := p.requestGrant(r)
 	data := Object{"Started": p.started, "CoreVersion": p.version, "Users": len(p.cfg.Users), "Metric": p.metric}
 	if r.URL.Query().Get("compact") != "1" {
-		data = p.summaryData(hours)
+		data = p.summaryData()
+		data["Series"] = p.history(hours)
 	}
 	data["PanelVersion"], data["Scope"], data["Until"] = panelVersion, g.Scope, g.Until
 	data["Sample"], data["InboundCount"] = p.sample(), len(p.cfg.Inbounds)
 	return data
 }
 
-func (p *Panel) summaryData(hours int64) Object {
+func (p *Panel) summaryData() Object {
 	list := []Object{}
 	for _, i := range p.cfg.Inbounds {
 		list = append(list, Object{"Name": i.Name, "Type": i.Type, "Port": i.Port, "Enabled": i.Enabled, "Used": p.usage[i.ID], "Live": p.meter(i.ID).live.Load()})
 	}
-	return Object{"Name": p.cfg.Name, "Started": p.started, "CoreVersion": p.version, "Metric": p.metric, "Series": p.history(hours), "Inbounds": list, "Users": len(p.cfg.Users), "Report": p.summary()}
+	return Object{"Name": p.cfg.Name, "Started": p.started, "CoreVersion": p.version, "Metric": p.metric, "Inbounds": list, "Users": len(p.cfg.Users), "Report": p.summary()}
 }
 
 // Serve a stateless, read-only subset of the MCP Streamable HTTP transport.
@@ -308,8 +309,7 @@ func (p *Panel) mcp(w http.ResponseWriter, r *http.Request) {
 			result["error"] = Object{"code": -32602, "message": "Unknown tool"}
 			break
 		}
-		data := p.summaryData(1)
-		delete(data, "Series")
+		data := p.summaryData()
 		raw, _ := json.Marshal(data)
 		result["result"] = Object{"content": []Object{{"type": "text", "text": string(raw)}}}
 	default:

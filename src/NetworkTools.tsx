@@ -177,7 +177,13 @@ export function ImportCore({ ui }: { ui: UI }) {
               accept=".json"
               onChange={async (e) => {
                 const f = e.target.files?.[0];
-                if (f) set(await f.text());
+                e.target.value = "";
+                if (!f) return;
+                try {
+                  set(await f.text());
+                } catch {
+                  ui.toast("无法读取配置文件");
+                }
               }}
             />
           </label>
@@ -226,13 +232,24 @@ export function OutTools({ ui }: { ui: UI }) {
         list: Outbound[] = Array.isArray(data) ? data : data.outbounds;
       if (
         !list?.length ||
-        !list.every((o) => o?.tag && o.type && o.tag !== "direct")
+        !list.every(
+          (o) =>
+            typeof o?.tag === "string" &&
+            o.tag.trim() &&
+            typeof o.type === "string" &&
+            o.type &&
+            !["direct", "reject"].includes(o.tag),
+        )
       )
         throw Error();
-      const old = source !== undefined ? sources[source].Tags : [],
+      const old = new Set(source !== undefined ? sources[source].Tags : []),
         tags = list.map((o) => o.tag);
-      const current = c.Outbounds.filter((o) => !old.includes(o.tag));
-      if (tags.some((t) => current.some((o) => o.tag === t))) {
+      const current = c.Outbounds.filter((o) => !old.has(o.tag));
+      const incoming = new Set(tags);
+      if (
+        incoming.size !== tags.length ||
+        current.some((o) => incoming.has(o.tag))
+      ) {
         ui.toast("已存在同名出站，请修改标签");
         return;
       }
@@ -245,7 +262,7 @@ export function OutTools({ ui }: { ui: UI }) {
         title: "导入 " + list.length + " 条出站？",
         message:
           "来源必须可信。" +
-          (old.length ? "将替换此来源原有出站。" : "") +
+          (old.size ? "将替换此来源原有出站。" : "") +
           "导入标签包括 " +
           tags.slice(0, 6).join("、"),
         run: () =>
@@ -273,7 +290,7 @@ export function OutTools({ ui }: { ui: UI }) {
         {sources.map((s, j) => (
           <div key={j} className="row flexline">
             <b>{s.Name}</b>
-            <small>{s.Tags.length} 条出站</small>
+            <small>{s.Tags?.length ?? 0} 条出站</small>
             <button className="link" onClick={() => refresh(j)}>
               {tr("刷新")}
             </button>

@@ -55,6 +55,9 @@ func uri(a Object) string {
 	case "tuic":
 		cred = url.UserPassword(a["uuid"].(string), a["password"].(string))
 	case "http", "socks":
+		if typ == "http" && security == "tls" {
+			typ = "https"
+		}
 		cred = url.UserPassword(a["username"].(string), a["password"].(string))
 	case "shadowsocks":
 		if ssKeySize(str(a, "method")) != 0 {
@@ -79,48 +82,21 @@ func (p *Panel) sub(w http.ResponseWriter, r *http.Request) {
 	p.writeSubscription(w, r, false)
 }
 func (p *Panel) writeSubscription(w http.ResponseWriter, r *http.Request, preview bool) {
+	q := r.URL.Query()
+	token, id := r.PathValue("token"), q.Get("id")
 	for _, u := range p.cfg.Users {
-		if !u.allowed(p.usage[u.ID]) || (preview && u.ID != r.URL.Query().Get("id")) || (!preview && u.Token != r.PathValue("token")) {
+		if (preview && u.ID != id) || (!preview && u.Token != token) {
 			continue
 		}
-		var outs []Object
-		var links, tags []string
-		var entries []Inbound
-		for _, h := range p.cfg.Hosts {
-			if !h.Enabled || h.Group != "" && !slices.Contains(u.Groups, h.Group) {
-				continue
-			}
-			for _, i := range p.cfg.Inbounds {
-				if i.ID == h.Inbound {
-					i.Name = h.Name
-					i.Host = h.Address
-					if h.Port != 0 {
-						i.Port = h.Port
-					}
-					if h.SNI != "" {
-						i.SNI = h.SNI
-					}
-					entries = append(entries, i)
-					break
-				}
-			}
+		used, uploaded := p.usage[u.ID], p.uploaded[u.ID]
+		if !u.allowed(used) {
+			break
 		}
-		entries = append(entries, p.cfg.Inbounds...)
-		for _, i := range entries {
-			if i.Enabled && slices.Contains(u.Inbounds, i.ID) {
-				a := i.outbound(u, p.cfg.Host)
-				outs = append(outs, a)
-				links = append(links, uri(a))
-				tags = append(tags, i.Name)
-			}
-		}
-		links = append(links, u.Links...)
-		status := strings.HasSuffix(r.URL.Path, "/hwid-status")
-		if status {
+		if strings.HasSuffix(r.URL.Path, "/hwid-status") {
 			p.acceptDevice(w, r, u)
 			return
 		}
-		f := r.URL.Query().Get("format")
+		f := q.Get("format")
 		if f == "" || f == "auto" {
 			ua := strings.ToLower(r.UserAgent())
 			switch {
@@ -130,31 +106,49 @@ func (p *Panel) writeSubscription(w http.ResponseWriter, r *http.Request, previe
 				f = "base64"
 			}
 		}
-		if f == "raw" || f == "base64" {
-			if len(links) == 0 {
-				break
+		raw := f == "raw" || f == "base64"
+		c := p.cfg
+		entries := c.subscriptionEntries(u)
+		if len(entries) == 0 {
+			available := len(u.Links) != 0
+			if !raw {
+				available = slices.ContainsFunc(u.attached, func(v externalLink) bool { return v.err == nil })
 			}
-		} else {
-			if f == "clash" {
-				for i, out := range outs {
-					outs[i] = clashNode(out)
-				}
-			}
-			if len(u.attached) > 0 {
-				var skipped int
-				outs, tags, skipped = appendExternal(outs, tags, u.attached, f == "clash")
-				if skipped > 0 {
-					w.Header().Set("X-SingUI-Skipped-Links", strconv.Itoa(skipped))
-				}
-			}
-			if len(outs) == 0 {
+			if !available {
 				break
 			}
 		}
 		if !preview && !p.acceptDevice(w, r, u) {
 			return
 		}
-		info := fmt.Sprintf("upload=%d; download=%d; total=%d", p.uploaded[u.ID], p.usage[u.ID]-p.uploaded[u.ID], int64(u.Quota*(1<<30)))
+		// Configurations are replaced atomically. Everything read below belongs
+		// to this snapshot; do not hold the panel lock while encoding profiles.
+		p.Unlock()
+		defer p.Lock()
+		var outs []Object
+		var links, tags []string
+		for _, i := range entries {
+			a := i.outbound(u, c.Host)
+			if raw {
+				links = append(links, uri(a))
+				continue
+			}
+			if f == "clash" {
+				a = clashNode(a)
+			}
+			outs = append(outs, a)
+			tags = append(tags, i.Name)
+		}
+		if raw {
+			links = append(links, u.Links...)
+		} else if len(u.attached) > 0 {
+			var skipped int
+			outs, tags, skipped = appendExternal(outs, tags, u.attached, f == "clash")
+			if skipped > 0 {
+				w.Header().Set("X-SingUI-Skipped-Links", strconv.Itoa(skipped))
+			}
+		}
+		info := fmt.Sprintf("upload=%d; download=%d; total=%d", uploaded, used-uploaded, int64(u.Quota*(1<<30)))
 		if u.Expiry != "" {
 			d, _ := time.Parse("2006-01-02", u.Expiry)
 			info += fmt.Sprintf("; expire=%d", d.Unix()+86400)
@@ -165,12 +159,20 @@ func (p *Panel) writeSubscription(w http.ResponseWriter, r *http.Request, previe
 		for slices.Contains(tags, tag) {
 			tag += strconv.Itoa(len(tags))
 		}
-		s := p.cfg.Subscription
+		s := c.Subscription
 		if s.Title != "" {
 			w.Header().Set("Profile-Title", "base64:"+base64.StdEncoding.EncodeToString([]byte(s.Title)))
 		}
 		if s.Interval > 0 {
 			w.Header().Set("Profile-Update-Interval", strconv.Itoa(s.Interval))
+		}
+		if raw {
+			data := strings.Join(links, "\n")
+			if f == "base64" {
+				data = base64.StdEncoding.EncodeToString([]byte(data))
+			}
+			fmt.Fprint(w, data)
+			return
 		}
 		group := Object{"type": "selector", "tag": tag, "outbounds": tags}
 		clashGroup := Object{"name": tag, "type": "select", "proxies": tags}
@@ -197,10 +199,6 @@ func (p *Panel) writeSubscription(w http.ResponseWriter, r *http.Request, previe
 			profile := Object{"proxies": outs, "proxy-groups": []Object{clashGroup}}
 			s.Clash.render(profile, tag)
 			json.NewEncoder(w).Encode(profile)
-		case "raw":
-			fmt.Fprint(w, strings.Join(links, "\n"))
-		case "base64":
-			fmt.Fprint(w, base64.StdEncoding.EncodeToString([]byte(strings.Join(links, "\n"))))
 		default:
 			w.Header().Set("Content-Type", "application/json")
 			json.NewEncoder(w).Encode(Object{"outbounds": append([]Object{group}, outs...), "route": Object{"final": tag}})
@@ -208,6 +206,40 @@ func (p *Panel) writeSubscription(w http.ResponseWriter, r *http.Request, previe
 		return
 	}
 	http.NotFound(w, r)
+}
+
+// Preserve the configured order of aliases first and original listeners
+// second. Only index the enabled listeners bound to this subscriber.
+func (c Config) subscriptionEntries(u User) []Inbound {
+	bound := make(map[string]Inbound, len(u.Inbounds))
+	for _, id := range u.Inbounds {
+		bound[id] = Inbound{}
+	}
+	var originals, entries []Inbound
+	for _, i := range c.Inbounds {
+		if _, ok := bound[i.ID]; ok && i.Enabled && i.Type != "direct" {
+			bound[i.ID] = i
+			originals = append(originals, i)
+		}
+	}
+	for _, h := range c.Hosts {
+		i := bound[h.Inbound]
+		if !i.Enabled || !h.Enabled || h.Group != "" && !slices.Contains(u.Groups, h.Group) {
+			continue
+		}
+		i.Name, i.Host = h.Name, h.Address
+		if h.Port != 0 {
+			i.Port = h.Port
+		}
+		if h.SNI != "" {
+			i.SNI = h.SNI
+		}
+		entries = append(entries, i)
+	}
+	if len(entries) == 0 {
+		return originals
+	}
+	return append(entries, originals...)
 }
 
 func clashNode(o Object) Object {
@@ -248,7 +280,12 @@ func clashNode(o Object) Object {
 			n["network"] = "ws"
 			n["ws-opts"] = Object{"path": t["path"], "v2ray-http-upgrade": t["type"] == "httpupgrade"}
 		case "http":
-			n["http-opts"] = Object{"path": []any{t["path"]}}
+			if _, tls := o["tls"]; tls {
+				n["network"] = "h2"
+				n["h2-opts"] = Object{"path": t["path"]}
+			} else {
+				n["http-opts"] = Object{"path": []any{t["path"]}}
+			}
 		}
 	}
 	return n

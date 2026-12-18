@@ -264,7 +264,11 @@ func (x *externalCore) subscribe(ctx context.Context, ready chan<- error) {
 					continue
 				}
 				name := x.tracker.userName(meta.Inbound, meta.User)
-				a = &connectionUsage{u: x.tracker.users[name], i: x.tracker.ins[meta.Inbound], o: x.tracker.outs[meta.Outbound]}
+				a = &connectionUsage{i: x.tracker.ins[meta.Inbound], o: x.tracker.outs[meta.Outbound]}
+				// Native inbounds can use the same account names independently.
+				if a.i != nil {
+					a.u = x.tracker.users[name]
+				}
 				a.charge(meta.UplinkTotal, meta.DownlinkTotal)
 				if meta.ClosedAt == 0 {
 					if a.u != nil && a.i != nil {

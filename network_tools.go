@@ -7,13 +7,54 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strings"
 	"time"
+
+	N "github.com/sagernet/sing/common/network"
 )
 
 type routeInput struct{ Domain, IP, Source, User, Inbound, Protocol, Network string }
+
+// Use identical list semantics for the preview and the generated rules.
+// A repetition range or a character class in a regular expression can
+// contain commas that are not item separators.
+func (r Rule) values() []string {
+	if r.Field != "domain_regex" {
+		parts := strings.Split(r.Value, ",")
+		if r.Field != "auth_user" && r.Field != "rule_set" {
+			for j := range parts {
+				parts[j] = strings.TrimSpace(parts[j])
+			}
+		}
+		return parts
+	}
+	var parts []string
+	start := 0
+	var escaped, class, repeat bool
+	for i, ch := range r.Value {
+		switch {
+		case escaped:
+			escaped = false
+		case ch == '\\':
+			escaped = true
+		case class:
+			class = ch != ']'
+		case ch == '[':
+			class = true
+		case ch == '{':
+			repeat = true
+		case ch == '}':
+			repeat = false
+		case ch == ',' && !repeat:
+			parts = append(parts, strings.TrimSpace(r.Value[start:i]))
+			start = i + 1
+		}
+	}
+	return append(parts, strings.TrimSpace(r.Value[start:]))
+}
 
 // Preview the panel's ordered rules locally. Never try to infer the result
 // of a native rule or external rule set from partial inputs.
@@ -25,7 +66,7 @@ func (c Config) routePreview(t routeInput) Object {
 		if !r.Enabled {
 			continue
 		}
-		for _, v := range strings.Split(r.Value, ",") {
+		for _, v := range r.values() {
 			yes := false
 			switch r.Field {
 			case "domain":
@@ -36,7 +77,9 @@ func (c Config) routePreview(t routeInput) Object {
 			case "domain_keyword":
 				yes = strings.Contains(domain, strings.ToLower(v))
 			case "domain_regex":
-				yes, _ = regexp.MatchString(v, domain)
+				if domain != "" {
+					yes, _ = regexp.MatchString(v, domain)
+				}
 			case "network":
 				yes = t.Network == v
 			case "protocol":
@@ -53,11 +96,11 @@ func (c Config) routePreview(t routeInput) Object {
 				if _, n, e := net.ParseCIDR(v); e == nil {
 					yes = n.Contains(ip)
 				} else {
-					yes = ip.Equal(net.ParseIP(v))
+					yes = ip != nil && ip.Equal(net.ParseIP(v))
 				}
 			case "ip_is_private":
-				ip := net.ParseIP(t.IP)
-				yes = ip != nil && !ip.IsGlobalUnicast() || ip.IsPrivate()
+				ip, err := netip.ParseAddr(t.IP)
+				yes = err == nil && !N.IsPublicAddr(ip.Unmap())
 			default:
 				unknown = true
 			}
@@ -74,7 +117,10 @@ func (p *Panel) preview(w http.ResponseWriter, r *http.Request, action string) e
 		if decode(r, &t) != nil {
 			return errors.New("路由条件无效")
 		}
-		send(w, p.cfg.routePreview(t))
+		cfg := p.cfg
+		p.Unlock()
+		defer p.Lock()
+		send(w, cfg.routePreview(t))
 		return nil
 	}
 	var raw Object
@@ -84,14 +130,17 @@ func (p *Panel) preview(w http.ResponseWriter, r *http.Request, action string) e
 	if _, ok := raw["Version"]; ok {
 		return errors.New("请在面板设置中恢复 SingUI 备份")
 	}
-	c, e := importNative(raw, p.cfg.Host)
+	cfg := p.cfg
+	p.Unlock()
+	defer p.Lock()
+	c, e := importNative(raw, cfg.Host)
 	if e != nil {
 		return e
 	}
-	c.Version = p.cfg.Version
-	c.Name = p.cfg.Name
-	c.BaseURL = p.cfg.BaseURL
-	c.Running = p.cfg.Running
+	c.Version = cfg.Version
+	c.Name = cfg.Name
+	c.BaseURL = cfg.BaseURL
+	c.Running = cfg.Running
 	send(w, c)
 	return nil
 }
@@ -103,7 +152,7 @@ type Source struct {
 
 func sourceURL(raw string) bool {
 	u, e := url.Parse(raw)
-	return e == nil && u.Scheme == "https" && u.User == nil && u.Hostname() != "" && (u.Port() == "" || u.Port() == "443") && u.Fragment == ""
+	return e == nil && u.Scheme == "https" && u.User == nil && u.Hostname() != "" && validURLPort(u) && (u.Port() == "" || u.Port() == "443") && u.Fragment == ""
 }
 
 // Fetch a single explicitly configured subscription. Resolve the host in the dialer
@@ -133,7 +182,13 @@ func (p *Panel) readSource(w http.ResponseWriter, r *http.Request) error {
 				continue
 			}
 			d := net.Dialer{Timeout: 4 * time.Second}
-			return d.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+			conn, err := d.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+			if err == nil {
+				return conn, nil
+			}
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 		}
 		return nil, errors.New("地址不可用")
 	}}

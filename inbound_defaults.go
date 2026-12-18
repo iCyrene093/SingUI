@@ -7,6 +7,7 @@ import (
 	"net"
 	"strings"
 	"syscall"
+	"time"
 )
 
 type portError string
@@ -149,20 +150,21 @@ func (p *Panel) checkInboundPorts(c Config) error {
 		old[in.Port] = in
 	}
 	active := boundInbounds(p.cfg.Users, func(u User) bool { return p.active[u.ID] })
-	next := boundInbounds(c.Users, func(u User) bool { return u.allowed(p.usage[u.ID]) })
+	today := time.Now().UTC().Format(time.DateOnly)
+	next := boundInbounds(c.Users, func(u User) bool { return u.allowedOn(p.usage[u.ID], today) })
 	native := c.nativePorts()
 	for _, in := range c.Inbounds {
 		prev, exists := old[in.Port]
 		owned := exists && prev.Enabled && p.started != 0 && (prev.Type == "direct" || active[prev.ID])
 		activating := c.Running && in.Enabled && (in.Type == "direct" || next[in.ID]) && !owned
+		if native[in.Port] {
+			return portError(fmt.Sprintf("端口 %d 已被原生入站占用，请更换端口。", in.Port))
+		}
 		if prev == in && !activating {
 			continue
 		}
 		if prev.ID == in.ID && prev.Listen == in.Listen && prev.Enabled && !in.Enabled {
 			continue
-		}
-		if native[in.Port] {
-			return portError(fmt.Sprintf("端口 %d 已被原生入站占用，请更换端口。", in.Port))
 		}
 		if p.demo {
 			continue

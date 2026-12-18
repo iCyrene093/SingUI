@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -71,20 +72,31 @@ func secret(n int) string {
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 func (u User) allowed(used int64) bool {
-	return u.Enabled && (u.Expiry == "" || time.Now().UTC().Format("2006-01-02") <= u.Expiry) && (u.Quota == 0 || float64(used) < u.Quota*(1<<30))
+	return u.allowedOn(used, time.Now().UTC().Format(time.DateOnly))
+}
+func (u User) allowedOn(used int64, today string) bool {
+	return u.Enabled && (u.Expiry == "" || today <= u.Expiry) && (u.Quota == 0 || float64(used) < u.Quota*(1<<30))
 }
 
 var validID = regexp.MustCompile("^[a-zA-Z0-9_-]{1,80}$")
 var validHost = regexp.MustCompile("^[a-zA-Z0-9._-]+$")
 
 func hostOK(h string) bool { return validHost.MatchString(h) || net.ParseIP(h) != nil }
+func validURLPort(u *url.URL) bool {
+	if u.Port() == "" {
+		return !strings.HasSuffix(u.Host, ":")
+	}
+	port, err := strconv.ParseUint(u.Port(), 10, 16)
+	return err == nil && port > 0
+}
+
 func (c *Config) prepare() error {
 	if c.Inbounds == nil || c.Users == nil || c.Rules == nil || c.Outbounds == nil || c.DNS == nil || strings.TrimSpace(c.Name) == "" || !hostOK(c.Host) {
 		return errors.New("请检查服务器信息或备份格式")
 	}
 	if c.BaseURL != "" {
 		base, err := url.Parse(c.BaseURL)
-		if err != nil || base.Host == "" || base.User != nil || base.RawQuery != "" || base.Fragment != "" || (base.Scheme != "https" && base.Scheme != "http") {
+		if err != nil || base.Hostname() == "" || base.User != nil || strings.ContainsAny(c.BaseURL, "\\?#") || (base.Scheme != "https" && base.Scheme != "http") || !validURLPort(base) {
 			return errors.New("订阅服务地址必须为完整的 HTTP 或 HTTPS 地址")
 		}
 	}
@@ -92,18 +104,15 @@ func (c *Config) prepare() error {
 		return errors.New("日志级别无效")
 	}
 	tags := map[string]bool{"direct": true}
+	// Built-ins and native endpoints cannot belong to an outbound source.
+	claimed := map[string]bool{"direct": true}
 	if c.Native != nil {
 		endpoints, _ := c.Native.Extra["endpoints"].([]any)
 		for _, v := range endpoints {
 			e, _ := v.(Object)
 			if t := str(e, "tag"); t != "" {
-				tags[t] = true
+				tags[t], claimed[t] = true, true
 			}
-		}
-	}
-	for _, v := range c.Sources {
-		if !sourceURL(v.URL) || v.Name == "" {
-			return errors.New("订阅来源无效")
 		}
 	}
 	for _, o := range c.Outbounds {
@@ -115,6 +124,22 @@ func (c *Config) prepare() error {
 			return errors.New("出站 tag 缺失、重复或保留")
 		}
 		tags[tag] = true
+	}
+	// A manually removed outbound no longer belongs to a source. Never
+	// let a later refresh replace an unrelated outbound reusing its tag.
+	for j := range c.Sources {
+		v := &c.Sources[j]
+		if !sourceURL(v.URL) || strings.TrimSpace(v.Name) == "" {
+			return errors.New("订阅来源无效")
+		}
+		kept := make([]string, 0, len(v.Tags))
+		for _, tag := range v.Tags {
+			if tags[tag] && !claimed[tag] {
+				kept = append(kept, tag)
+				claimed[tag] = true
+			}
+		}
+		v.Tags = kept
 	}
 	if !tags[c.Final] {
 		return errors.New("请先更改默认出站")
@@ -187,6 +212,8 @@ func (c *Config) prepare() error {
 					return err
 				}
 				i.Private = base64.RawURLEncoding.EncodeToString(k.Bytes())
+			}
+			if i.ShortID == "" {
 				b := make([]byte, 8)
 				rand.Read(b)
 				i.ShortID = hex.EncodeToString(b)
@@ -257,7 +284,10 @@ func hasInbound(in []Inbound, id string) bool {
 	return slices.ContainsFunc(in, func(i Inbound) bool { return i.ID == id })
 }
 func (i Inbound) publicKey() string {
-	raw, _ := base64.RawURLEncoding.DecodeString(i.Private)
+	raw, err := base64.RawURLEncoding.DecodeString(i.Private)
+	if err != nil {
+		return ""
+	}
 	k, err := ecdh.X25519().NewPrivateKey(raw)
 	if err != nil {
 		return ""
@@ -343,6 +373,9 @@ func (i Inbound) outbound(u User, host string) Object {
 	a["type"], a["tag"], a["server"], a["server_port"] = i.Type, i.Name, host, i.Port
 	if i.Type == "mixed" {
 		a["type"] = "socks"
+		if i.Security == "tls" {
+			a["type"] = "http"
+		}
 	}
 	if i.Type == "shadowsocks" {
 		a["method"] = i.Method
@@ -361,16 +394,27 @@ func (i Inbound) outbound(u User, host string) Object {
 	return a
 }
 func (c Config) render(usage map[string]int64) ([]byte, error) {
+	return c.renderActive(c.allowedSet(usage))
+}
+
+func (c Config) renderActive(active map[string]bool) ([]byte, error) {
 	in, rules := []Object{}, []Object{}
+	// Walk actual bindings once, preserving account order for every listener.
+	bindings := make(map[string][]int, len(c.Inbounds))
+	for j, u := range c.Users {
+		if active[u.ID] {
+			for _, id := range u.Inbounds {
+				bindings[id] = append(bindings[id], j)
+			}
+		}
+	}
 	for _, i := range c.Inbounds {
 		if !i.Enabled {
 			continue
 		}
-		var users []Object
-		for _, u := range c.Users {
-			if slices.Contains(u.Inbounds, i.ID) && u.allowed(usage[u.ID]) {
-				users = append(users, i.credentials(u, true))
-			}
+		users := make([]Object, 0, len(bindings[i.ID]))
+		for _, j := range bindings[i.ID] {
+			users = append(users, i.credentials(c.Users[j], true))
 		}
 		// Never open a passwordless listener when all accounts are suspended.
 		if len(users) > 0 || i.Type == "direct" {
@@ -384,7 +428,11 @@ func (c Config) render(usage map[string]int64) ([]byte, error) {
 		if !slices.Contains([]string{"domain", "domain_suffix", "domain_keyword", "ip_cidr", "source_ip_cidr", "rule_set", "protocol", "auth_user", "domain_regex", "network", "inbound", "ip_is_private"}, r.Field) || r.Value == "" {
 			return nil, errors.New("路由匹配项无效")
 		}
-		a := Object{r.Field: strings.Split(r.Value, ",")}
+		values := r.values()
+		if slices.Contains(values, "") {
+			return nil, errors.New("路由匹配内容不能为空")
+		}
+		a := Object{r.Field: values}
 		if r.Field == "ip_is_private" {
 			a[r.Field] = true
 		}

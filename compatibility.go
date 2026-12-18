@@ -60,7 +60,7 @@ func adaptDNS(o Object, version string) error {
 					addr = "udp://" + addr
 				}
 				u, e := url.Parse(addr)
-				if e != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+				if e != nil || u.Hostname() == "" || u.User != nil || !validURLPort(u) || u.RawQuery != "" || u.Fragment != "" {
 					return errors.New("旧版 DNS 地址无法无损转换")
 				}
 				switch u.Scheme {
@@ -91,7 +91,29 @@ func adaptDNS(o Object, version string) error {
 	return nil
 }
 
+func hasLegacyDNS(dns Object) bool {
+	switch servers := dns["servers"].(type) {
+	case []any:
+		for _, v := range servers {
+			if s, ok := v.(Object); ok && str(s, "address") != "" {
+				return true
+			}
+		}
+	case []Object:
+		for _, s := range servers {
+			if str(s, "address") != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (c Config) renderFor(usage map[string]int64, version string) ([]byte, error) {
+	return c.renderActiveFor(c.allowedSet(usage), version)
+}
+
+func (c Config) renderActiveFor(active map[string]bool, version string) ([]byte, error) {
 	if before(version, 14) {
 		if c.Reset.enabled() {
 			return nil, errors.New("当前内核不支持流量自动重置")
@@ -103,11 +125,11 @@ func (c Config) renderFor(usage map[string]int64, version string) ([]byte, error
 		}
 
 	}
-	raw, e := c.render(usage)
+	raw, e := c.renderActive(active)
 	if e != nil {
 		return nil, e
 	}
-	if c.Native == nil && !before(version, 12) {
+	if c.Native == nil && !before(version, 12) && !hasLegacyDNS(c.DNS) {
 		return raw, nil
 	}
 	var config Object

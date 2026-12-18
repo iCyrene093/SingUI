@@ -1,6 +1,7 @@
 import { PanelUpdate } from "./PanelUpdate";
 import { Provision, eachNode } from "./Provision";
 import { tr } from "./i18n";
+import { usePoll } from "./usePoll";
 import { useState, useEffect, useRef } from "react";
 import {
   type UI,
@@ -132,31 +133,41 @@ export function Health({ ui }: { ui: UI }) {
   const [stats, update] = useState<Stats>(),
     [hours, set] = useState(24),
     [live, add] = useState<Sample[]>([]);
-  useEffect(() => {
-    let active = true;
-    const load = () =>
-      api<Stats>("health?hours=" + hours)
-        .then((v) => {
-          if (active) update(v);
-        })
-        .catch((e) => ui.toast(e.message));
-    load();
-    const timer = setInterval(load, remoteMode ? 10000 : 60000);
-    return () => {
-      active = false;
-      clearInterval(timer);
-    };
-  }, [hours]);
+  usePoll<Stats>(
+    "health?hours=" + hours,
+    remoteMode ? 10000 : 60000,
+    update,
+    ui.toast,
+  );
   useEffect(() => {
     if (remoteMode || !document.querySelector('link[rel="manifest"]')) return;
     const url = new URL("./ws", location.href);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-    const ws = new WebSocket(url);
-    ws.onmessage = (e) => {
-      const s = JSON.parse(e.data).Sample;
-      add((prev) => [...prev.slice(-29), s]);
+    let ws: WebSocket;
+    let timer = 0,
+      retry = 1000;
+    function connect() {
+      ws = new WebSocket(url);
+      ws.onmessage = (e) => {
+        const sample: Sample = JSON.parse(e.data).Sample;
+        retry = 1000;
+        add((prev) =>
+          (prev.at(-1)?.Time ?? 0) < sample.Time
+            ? [...prev.slice(-29), sample]
+            : prev,
+        );
+      };
+      ws.onclose = () => {
+        timer = window.setTimeout(connect, retry);
+        retry = Math.min(30000, retry * 2);
+      };
+    }
+    connect();
+    return () => {
+      clearTimeout(timer);
+      ws.onclose = null;
+      ws.close();
     };
-    return () => ws.close();
   }, []);
   const history = stats?.Samples || [],
     last = history.at(-1)?.Time || 0;

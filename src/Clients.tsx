@@ -198,7 +198,11 @@ export function UserTools({ ui, rows }: { ui: UI; rows: User[] }) {
             }}
           >
             {Object.keys(ops).map((k) => (
-              <option key={k} value={k}>
+              <option
+                key={k}
+                value={k}
+                disabled={ui.s.LegacyCore && (k === "adjust" || k === "quota")}
+              >
                 {ops[k]}
               </option>
             ))}
@@ -365,7 +369,7 @@ export function ActivityView({
     return () => {
       live = false;
     };
-  }, [count]);
+  }, [count, u.ID]);
   const manage = async (action: string, more = {}) => {
     try {
       await api(action, { ID: u.ID, ...more });
@@ -469,11 +473,9 @@ export function InboundTools({
   rows: UI["s"]["Config"]["Inbounds"];
 }) {
   const c = ui.s.Config,
-    ids = rows.map((i) => i.ID);
+    ids = new Set(rows.map((i) => i.ID));
   const run = (key: string) => {
-    const users = c.Users.filter((u) =>
-      u.Inbounds.some((id) => ids.includes(id)),
-    );
+    const users = c.Users.filter((u) => u.Inbounds.some((id) => ids.has(id)));
     confirm(
       ui,
       key + "？",
@@ -485,26 +487,26 @@ export function InboundTools({
       () => {
         if (key === "重置入站流量" || key === "重置关联用户流量")
           return ui.action("reset", {
-            IDs: key === "重置入站流量" ? ids : users.map((u) => u.ID),
+            IDs: key === "重置入站流量" ? [...ids] : users.map((u) => u.ID),
           });
         if (key === "解除全部绑定" || key === "删除入站")
           return ui.apply({
             ...c,
             Inbounds: c.Inbounds.filter(
-              (i) => key !== "删除入站" || !ids.includes(i.ID),
+              (i) => key !== "删除入站" || !ids.has(i.ID),
             ),
             Hosts: c.Hosts?.filter(
-              (h) => key !== "删除入站" || !ids.includes(h.Inbound),
+              (h) => key !== "删除入站" || !ids.has(h.Inbound),
             ),
             Users: c.Users.map((u) => ({
               ...u,
-              Inbounds: u.Inbounds.filter((id) => !ids.includes(id)),
+              Inbounds: u.Inbounds.filter((id) => !ids.has(id)),
             })),
           });
         return ui.apply({
           ...c,
           Inbounds: c.Inbounds.map((i) =>
-            ids.includes(i.ID) ? { ...i, Enabled: key === "全部启用" } : i,
+            ids.has(i.ID) ? { ...i, Enabled: key === "全部启用" } : i,
           ),
         });
       },
@@ -524,7 +526,11 @@ export function InboundTools({
         ].map((k) => (
           <button
             key={k}
-            disabled={!rows.length}
+            disabled={
+              !rows.length ||
+              (k === "重置关联用户流量" &&
+                !c.Users.some((u) => u.Inbounds.some((id) => ids.has(id))))
+            }
             className="btn"
             onClick={() => run(k)}
           >
@@ -582,7 +588,13 @@ export function SubscriptionTools({ ui }: { ui: UI }) {
     ),
     [order, sort] = useState(c.Inbounds),
     [pendingRule, setPendingRule] = useState(false);
-  const disabled = ui.busy || index >= 0 || !!host.Name || !!host.Address;
+  const disabled =
+    ui.busy ||
+    index >= 0 ||
+    !!host.Name ||
+    !!host.Address ||
+    !!host.SNI ||
+    !!host.Port;
   const save = () =>
     ui.apply({ ...c, Hosts: hosts, Subscription: sub, Inbounds: order });
   function move<T>(items: T[], i: number, j: number) {
@@ -649,6 +661,7 @@ export function SubscriptionTools({ ui }: { ui: UI }) {
             <input
               type="checkbox"
               aria-label={"启用 " + h.Name}
+              disabled={index === j}
               checked={h.Enabled}
               onChange={() =>
                 set(
@@ -666,6 +679,7 @@ export function SubscriptionTools({ ui }: { ui: UI }) {
             <div className="operations row">
               <button
                 title="编辑主机"
+                disabled={index >= 0}
                 onClick={() => {
                   edit(h);
                   at(j);
@@ -749,7 +763,11 @@ export function SubscriptionTools({ ui }: { ui: UI }) {
             onChange={(e) => edit({ ...host, Port: +e.target.value })}
           />
           <button className="btn">{index < 0 ? "添加主机" : "更新主机"}</button>
-          {index >= 0 && (
+          {(index >= 0 ||
+            host.Name ||
+            host.Address ||
+            host.SNI ||
+            host.Port > 0) && (
             <button
               type="button"
               className="link"
@@ -765,17 +783,23 @@ export function SubscriptionTools({ ui }: { ui: UI }) {
         <div className="row flexline">
           <button
             className="link"
+            disabled={index >= 0}
             onClick={() => set(hosts.map((h) => ({ ...h, Enabled: true })))}
           >
             {tr("全部启用")}
           </button>
           <button
             className="link"
+            disabled={index >= 0}
             onClick={() => set(hosts.map((h) => ({ ...h, Enabled: false })))}
           >
             {tr("全部停用")}
           </button>
-          <button className="link" onClick={() => set([])}>
+          <button
+            className="link"
+            disabled={index >= 0}
+            onClick={() => set([])}
+          >
             清空主机
           </button>
         </div>

@@ -49,7 +49,7 @@ func certificates(src string) string {
 
 func (n node) transport() (*http.Transport, error) {
 	u, err := url.Parse(n.URL)
-	if err != nil || u.Scheme != "https" || u.User != nil || !hostOK(u.Hostname()) ||
+	if err != nil || u.Scheme != "https" || u.User != nil || !hostOK(u.Hostname()) || !validURLPort(u) ||
 		u.RawQuery != "" || u.ForceQuery || strings.Contains(n.URL, "#") || u.RawPath != "" || !validPrefix(u.Path) ||
 		!strings.HasPrefix(n.Token, "sui_") || strings.TrimSpace(n.Name) == "" || len(n.Name) > 160 || len(n.Group) > 96 ||
 		len(n.Notes) > 1024 || len(n.URL) > 512 || len(n.Token) > 256 ||

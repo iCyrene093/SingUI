@@ -118,12 +118,9 @@ export function Cards({ s }: { s: State }) {
       {[Cpu, MemoryStick, Waypoints, UsersRound].map((Icon, i) => {
         const color = palette[i],
           a = s.Demo && s.Started ? sparks[i] : history[i];
-        const ys = a.map(
-          (n) =>
-            34 -
-            (29 * (n - Math.min(...a))) /
-              Math.max(1, Math.max(...a) - Math.min(...a)),
-        );
+        const low = Math.min(...a),
+          range = Math.max(1, Math.max(...a) - low);
+        const ys = a.map((n) => 34 - (29 * (n - low)) / range);
         return (
           <section
             key={i}
@@ -192,7 +189,7 @@ export function Trend({
     return () => o.disconnect();
   }, []);
   const [hidden, hide] = useState("");
-  const data = s.Series,
+  const data = s.Series.length ? s.Series : [s.Metric],
     point = data.length > 1 ? data[hover ?? -1] : undefined;
   const max = Math.max(
     1,

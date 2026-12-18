@@ -50,6 +50,7 @@ func certificateLoader(cert, key string) (func(*tls.ClientHelloInfo) (*tls.Certi
 	if err != nil {
 		return nil, err
 	}
+	cached := &current
 	var mu sync.Mutex
 	var last os.FileInfo
 	var checked time.Time
@@ -61,11 +62,12 @@ func certificateLoader(cert, key string) (func(*tls.ClientHelloInfo) (*tls.Certi
 			info, e := os.Stat(cert)
 			if e == nil && (last == nil || !os.SameFile(last, info) || !last.ModTime().Equal(info.ModTime())) {
 				if next, e := tls.LoadX509KeyPair(cert, key); e == nil {
-					current = next
+					// An in-flight handshake may still be using the previous pair.
+					cached = &next
 					last = info
 				}
 			}
 		}
-		return &current, nil
+		return cached, nil
 	}, nil
 }

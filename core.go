@@ -138,7 +138,11 @@ func (t *tracker) RoutedFlow(context.Context, adapter.InboundContext, adapter.Ru
 }
 
 func (p *Panel) build(c Config) (coreService, error) {
-	data, err := c.renderFor(p.usage, p.version)
+	return p.buildActive(c, c.allowedSet(p.usage))
+}
+
+func (p *Panel) buildActive(c Config, active map[string]bool) (coreService, error) {
+	data, err := c.renderActiveFor(active, p.version)
 	if err != nil {
 		return nil, err
 	}
@@ -221,11 +225,13 @@ func (p *Panel) start(b coreService, c Config) error {
 	return nil
 }
 func (p *Panel) reload(c Config, persist bool) error {
-	b, err := p.build(c)
+	// The core and the quota monitor must use the very same eligibility
+	// snapshot, including when validation crosses UTC midnight.
+	compiled := c.allowedSet(p.usage)
+	b, err := p.buildActive(c, compiled)
 	if err != nil {
 		return err
 	}
-	compiled := c.allowedSet(p.usage)
 	previouslyRunning := p.started != 0
 	p.stop()
 	err = p.start(b, c)
@@ -237,33 +243,55 @@ func (p *Panel) reload(c Config, persist bool) error {
 		if !previouslyRunning {
 			return err
 		}
-		prev, e := p.build(p.cfg)
+		restored := p.allowedSet()
+		prev, e := p.buildActive(p.cfg, restored)
 		if e == nil {
 			e = p.start(prev, p.cfg)
 		}
 		if e != nil {
 			return fmt.Errorf("应用失败 %v，恢复失败 %v", err, e)
 		}
+		p.active = restored
 		return fmt.Errorf("已回滚到原配置 · %w", err)
 	}
 	p.cfg = c
 	p.active = compiled
 	return nil
 }
+func (p *Panel) accessChanged() bool {
+	if len(p.active) != len(p.cfg.Users) {
+		return true
+	}
+	today := time.Now().UTC().Format(time.DateOnly)
+	for _, u := range p.cfg.Users {
+		if p.active[u.ID] != u.allowedOn(p.usage[u.ID], today) {
+			return true
+		}
+	}
+	return false
+}
+
 func (p *Panel) allowedSet() map[string]bool { return p.cfg.allowedSet(p.usage) }
 func (c Config) allowedSet(usage map[string]int64) map[string]bool {
-	m := map[string]bool{}
+	today := time.Now().UTC().Format(time.DateOnly)
+	m := make(map[string]bool, len(c.Users))
 	for _, u := range c.Users {
-		m[u.ID] = u.allowed(usage[u.ID])
+		m[u.ID] = u.allowedOn(usage[u.ID], today)
 	}
 	return m
 }
 
 // Keep existing connections when only panel metadata changes.
 func (p *Panel) apply(c Config) error {
-	if c.Running == (p.started != 0) && maps.Equal(p.active, p.allowedSet()) {
-		old, _ := p.cfg.renderFor(p.usage, p.version)
-		next, err := c.renderFor(p.usage, p.version)
+	if !c.Running || (p.started != 0 && p.active != nil) {
+		compiled := c.allowedSet(p.usage)
+		previous := p.active
+		if !c.Running {
+			// Stopping the current service needs no new listeners or core.
+			previous = p.allowedSet()
+		}
+		old, oldErr := p.cfg.renderActiveFor(previous, p.version)
+		next, err := c.renderActiveFor(compiled, p.version)
 		if err != nil {
 			return err
 		}
@@ -274,11 +302,13 @@ func (p *Panel) apply(c Config) error {
 			}
 			return ids
 		}
-		if bytes.Equal(old, next) && maps.Equal(userIDs(c), userIDs(p.cfg)) &&
+		if oldErr == nil && bytes.Equal(old, next) && maps.Equal(userIDs(c), userIDs(p.cfg)) &&
 			maps.Equal(c.singleUserBindings(), p.cfg.singleUserBindings()) {
-			compiled := c.allowedSet(p.usage)
 			if err = p.storePeriods(c, time.Now(), true); err != nil {
 				return err
+			}
+			if !c.Running {
+				p.stop()
 			}
 			p.cfg = c
 			p.active = compiled

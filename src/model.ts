@@ -271,17 +271,20 @@ export class PortError extends Error {}
 export async function api<T = unknown>(
   url: string,
   body?: unknown,
+  signal?: AbortSignal,
 ): Promise<T> {
   const r = await fetch(
     apiPath(url),
     body === undefined
-      ? {}
+      ? { signal }
       : {
+          signal,
           method: "POST",
           headers: { "Content-Type": "application/json", "X-SingUI": "1" },
           body: JSON.stringify(body),
         },
   );
+  signal?.throwIfAborted();
   if (!r.ok) {
     if (r.status === 401) window.dispatchEvent(new Event("unauthorized"));
     if (r.status === 422) throw new PortError((await r.text()).trim());
@@ -362,7 +365,7 @@ export const label: Record<string, string> = {
   inbound: "入站 ID",
 };
 export const matches = (q: string, ...items: unknown[]) =>
-  items.join(" ").toLowerCase().includes(q.trim().toLowerCase());
+  !q.trim() || items.join(" ").toLowerCase().includes(q.trim().toLowerCase());
 export const pages = [
   "系统概览",
   "入站管理",

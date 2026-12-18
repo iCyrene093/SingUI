@@ -278,6 +278,10 @@ func (c *Config) importInbound(o Object) bool {
 	candidate := *c
 	candidate.Inbounds = append(slices.Clone(c.Inbounds), i)
 	candidate.Users = slices.Clone(c.Users)
+	byName := make(map[string]int, len(c.Users)+len(accounts))
+	for idx, u := range c.Users {
+		byName[u.Name] = idx
+	}
 	var users []Object
 	for _, entry := range accounts {
 		a, ok := entry.(Object)
@@ -295,8 +299,7 @@ func (c *Config) importInbound(o Object) bool {
 		if str(a, "flow") == "xtls-rprx-vision" {
 			i.Vision = true
 		}
-		idx := slices.IndexFunc(candidate.Users, func(old User) bool { return old.Name == u.Name })
-		if idx >= 0 {
+		if idx, found := byName[u.Name]; found {
 			old := candidate.Users[idx]
 			if slices.Contains(old.Inbounds, i.ID) || u.UUID != "" && old.UUID != u.UUID || u.Password != "" && old.Password != u.Password {
 				return false
@@ -311,6 +314,7 @@ func (c *Config) importInbound(o Object) bool {
 			old.Inbounds = append(slices.Clone(old.Inbounds), i.ID)
 			candidate.Users[idx] = old
 		} else {
+			byName[u.Name] = len(candidate.Users)
 			candidate.Users = append(candidate.Users, u)
 		}
 	}

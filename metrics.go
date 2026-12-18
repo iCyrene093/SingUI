@@ -41,16 +41,34 @@ func (p *Panel) collect() {
 	p.last = now
 	p.metric.Time = now.Unix()
 	var up, down int64
-	inboundIDs := make(map[string]bool, len(p.cfg.Inbounds))
+	isInbound := make(map[string]bool, len(p.cfg.Inbounds))
 	for _, i := range p.cfg.Inbounds {
-		inboundIDs[i.ID] = true
+		isInbound[i.ID] = true
+	}
+	// After a reload, drain retired meters before dropping their live state.
+	// Keep the historical ledger for users and tags that might be restored.
+	prune := len(p.counts) > len(p.cfg.Users)+len(p.cfg.Inbounds)+len(p.cfg.Outbounds)+1
+	if prune {
+		for _, u := range p.cfg.Users {
+			isInbound[u.ID] = false
+		}
+		for _, tag := range p.cfg.outTags() {
+			isInbound["out:"+tag] = false
+		}
 	}
 	for id, m := range p.counts {
+		live := m.live.Load()
 		u, d := m.up.Swap(0), m.down.Swap(0)
-		p.usage[id] += u + d
-		p.uploaded[id] += u
-		p.record(id, u, d, m.live.Load(), now.Unix())
-		if !inboundIDs[id] {
+		if u != 0 || d != 0 {
+			p.usage[id] += u + d
+			p.uploaded[id] += u
+		}
+		p.record(id, u, d, live, now.Unix())
+		inbound, known := isInbound[id]
+		if prune && !known && (live == 0 || p.demo) {
+			delete(p.counts, id)
+		}
+		if !inbound {
 			continue
 		}
 		up += u
@@ -68,12 +86,13 @@ func (p *Panel) collect() {
 func (p *Panel) tick() {
 	p.Lock()
 	defer p.Unlock()
+	p.cleanupAuth(time.Now())
 	p.checkProcess()
 	p.collect()
 	if err := p.rollover(time.Now()); err != nil {
 		p.logs.WriteMessage(log.LevelError, err.Error())
 	}
-	if p.started != 0 && !maps.Equal(p.active, p.allowedSet()) {
+	if p.started != 0 && p.accessChanged() {
 		for _, u := range p.cfg.Users {
 			if p.active[u.ID] && !u.allowed(p.usage[u.ID]) {
 				p.notify("用户 " + u.Name + " 已到期或达到流量上限。")
@@ -99,6 +118,7 @@ func (p *Panel) tick() {
 			p.logs.WriteMessage(log.LevelError, err.Error())
 		}
 		p.db.Exec("DELETE FROM series WHERE t < $1", p.metric.Time-604800)
+		clear(p.historyCache)
 		s := p.sample()
 		if _, err := p.db.Exec("INSERT INTO samples VALUES($1,$2,$3,$4,$5) ON CONFLICT(t) DO NOTHING", s.Time, s.CPU, s.Memory, s.Connections, s.Users); err != nil {
 			p.logs.WriteMessage(log.LevelError, "保存系统指标失败")
@@ -112,28 +132,53 @@ func (p *Panel) tick() {
 		}
 	}
 }
+
+// Both the range and its bucket boundaries slide each second. Only reuse
+// a result when the entire requested interval is identical.
+type seriesWindow struct {
+	end    int64
+	points []Point
+}
+
 func (p *Panel) history(hours int64) []Point {
-	now := time.Now().Unix()
+	return p.historyAt(hours, time.Now().Unix())
+}
+
+func (p *Panel) historyAt(hours, now int64) []Point {
 	if p.demo {
 		return demoHistory(now, hours)
 	}
-	start := now - hours*3600
-	rows, err := p.db.Query("SELECT MAX(t), AVG(up), AVG(down) FROM series WHERE t>$1 GROUP BY (t-$2)/$3 ORDER BY MAX(t)", start, start, hours*60)
-	result := []Point{}
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var a Point
-			if rows.Scan(&a.Time, &a.Up, &a.Down) == nil {
-				result = append(result, a)
+	window, ok := p.historyCache[hours]
+	if !ok || window.end != now {
+		start := now - hours*3600
+		window = seriesWindow{end: now}
+		rows, err := p.db.Query("SELECT MAX(t), AVG(up), AVG(down) FROM series WHERE t>$1 AND t<$2 GROUP BY (t-$1)/$3 ORDER BY MAX(t)", start, now, hours*60)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var a Point
+				if err = rows.Scan(&a.Time, &a.Up, &a.Down); err != nil {
+					break
+				}
+				window.points = append(window.points, a)
+			}
+			if err == nil && rows.Err() == nil {
+				if p.historyCache == nil {
+					p.historyCache = make(map[int64]seriesWindow)
+				}
+				p.historyCache[hours] = window
 			}
 		}
 	}
-	return append(result, Point{now, p.metric.Up, p.metric.Down})
+	// Never append into storage shared with concurrent encoders.
+	n := len(window.points)
+	return append(window.points[:n:n], Point{now, p.metric.Up, p.metric.Down})
 }
+
 func (p *Panel) status(hours int64) Object {
 	online := map[string]int{}
-	stats := map[string]Usage{}
+	last := maps.Clone(p.ledger.Last)
+	stats := make(map[string]Usage, len(p.cfg.Users)+len(p.cfg.Inbounds)+len(p.cfg.Outbounds)+1)
 	for _, u := range p.cfg.Users {
 		m := p.meter(u.ID)
 		if p.demo && m.live.Load() > 0 && len(u.Inbounds) > 0 {
@@ -145,7 +190,7 @@ func (p *Panel) status(hours int64) Object {
 			}
 			m.mu.Unlock()
 		}
-		stats[u.ID] = Usage{p.usage[u.ID], p.meter(u.ID).live.Load(), p.uploaded[u.ID]}
+		stats[u.ID] = Usage{p.usage[u.ID], m.live.Load(), p.uploaded[u.ID]}
 	}
 	for _, i := range p.cfg.Inbounds {
 		stats[i.ID] = Usage{p.usage[i.ID], p.meter(i.ID).live.Load(), p.uploaded[i.ID]}
@@ -154,7 +199,7 @@ func (p *Panel) status(hours int64) Object {
 		id := "out:" + tag
 		stats[id] = Usage{p.usage[id], p.meter(id).live.Load(), p.uploaded[id]}
 	}
-	return Object{"Online": online, "LastSeen": p.ledger.Last, "Telegram": p.bot.public(), "CoreVersion": p.version, "LegacyCore": before(p.version, 14), "External": p.binary != "", "Usage": stats, "Metric": p.metric, "Series": p.history(hours), "Started": p.started, "Demo": p.demo, "Version": p.cfg.Version, "Admin": p.admin}
+	return Object{"Online": online, "LastSeen": last, "CoreVersion": p.version, "LegacyCore": before(p.version, 14), "External": p.binary != "", "Usage": stats, "Metric": p.metric, "Series": p.history(hours), "Started": p.started, "Demo": p.demo, "Version": p.cfg.Version}
 }
 
 func (p *Panel) seed() {
@@ -204,17 +249,21 @@ func (p *Panel) simulate() {
 		p.metric.Up = 0
 		p.metric.Down = 0
 	}
+	enabled := make(map[string]*counter, len(p.cfg.Inbounds))
 	for _, i := range p.cfg.Inbounds {
-		p.meter(i.ID).live.Store(0)
+		m := p.meter(i.ID)
+		m.live.Store(0)
+		if i.Enabled {
+			enabled[i.ID] = m
+		}
 	}
+	today := time.Now().UTC().Format(time.DateOnly)
 	for j, u := range p.cfg.Users {
 		n := int64(0)
-		if p.started != 0 && u.allowed(p.usage[u.ID]) && j%3 != 0 {
-			for _, i := range p.cfg.Inbounds {
-				if i.Enabled && len(u.Inbounds) > 0 && u.Inbounds[0] == i.ID {
-					n = int64(21 + j%22)
-					p.meter(i.ID).live.Add(n)
-				}
+		if p.started != 0 && j%3 != 0 && len(u.Inbounds) > 0 && u.allowedOn(p.usage[u.ID], today) {
+			if m := enabled[u.Inbounds[0]]; m != nil {
+				n = int64(21 + j%22)
+				m.live.Add(n)
 			}
 		}
 		p.meter(u.ID).live.Store(n)

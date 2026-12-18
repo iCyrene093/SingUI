@@ -1,6 +1,7 @@
 import { tr } from "./i18n";
 import type { Schedule } from "./model";
-const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+const zones: string[] = (Intl as any).supportedValuesOf?.("timeZone") || [];
 export function ResetFields({
   value,
   change,
@@ -14,7 +15,7 @@ export function ResetFields({
 }) {
   const s = value?.Cycle
     ? value
-    : { Cycle: "", Zone: zone(), At: "00:00", Weekday: 1, Month: 1, Day: 1 };
+    : { Cycle: "", Zone: zone, At: "00:00", Weekday: 1, Month: 1, Day: 1 };
   const active = s.Cycle && s.Cycle !== "off";
   const select = (
     key: "Weekday" | "Day" | "Month",
@@ -86,17 +87,10 @@ export function ResetFields({
               value={s.Zone}
               onChange={(e) => change({ ...s, Zone: e.target.value })}
             >
-              {[
-                ...new Set([
-                  zone(),
-                  s.Zone,
-                  "UTC",
-                  ...((Intl as any).supportedValuesOf?.("timeZone") || []),
-                ]),
-              ].map((z) => (
+              {[...new Set([zone, s.Zone, "UTC", ...zones])].map((z) => (
                 <option value={z} key={z}>
                   {z}
-                  {z === zone() ? " · 浏览器" : ""}
+                  {z === zone ? " · 浏览器" : ""}
                 </option>
               ))}
             </select>

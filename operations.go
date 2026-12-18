@@ -64,14 +64,17 @@ func (c Config) validateExtras() error {
 			return err
 		}
 	}
+	listeners := make(map[string]bool, len(c.Inbounds))
+	aliases := make(map[string]bool, len(c.Inbounds)+len(c.Hosts))
 	for _, i := range c.Inbounds {
-		names["#"+i.Name] = true
+		listeners[i.ID] = i.Type != "direct"
+		aliases[i.Name] = true
 	}
 	for _, h := range c.Hosts {
-		if !slices.ContainsFunc(c.Inbounds, func(i Inbound) bool { return i.ID == h.Inbound && i.Type != "direct" }) || !hostOK(h.Address) || h.SNI != "" && !hostOK(h.SNI) || h.Port < 0 || h.Port > 65535 || h.Group != "" && !slices.Contains(c.Groups, h.Group) || strings.TrimSpace(h.Name) == "" || names["#"+h.Name] {
+		if !listeners[h.Inbound] || !hostOK(h.Address) || h.SNI != "" && !hostOK(h.SNI) || h.Port < 0 || h.Port > 65535 || h.Group != "" && !names[h.Group] || strings.TrimSpace(h.Name) == "" || aliases[h.Name] {
 			return errors.New("请检查订阅主机、分组和名称，名称不能重复")
 		}
-		names["#"+h.Name] = true
+		aliases[h.Name] = true
 	}
 	s := c.Subscription
 	if !slices.Contains([]string{"", "selector", "urltest"}, s.Mode) || strings.ContainsAny(s.Title, "\r\n") || s.Interval < 0 || s.Interval > 720 {
@@ -79,7 +82,7 @@ func (c Config) validateExtras() error {
 	}
 	if s.URL != "" {
 		a, e := url.Parse(s.URL)
-		if e != nil || a.Scheme != "https" || a.Host == "" || a.User != nil {
+		if e != nil || a.Scheme != "https" || a.Hostname() == "" || a.User != nil || !validURLPort(a) {
 			return errors.New("测速地址应使用 HTTPS")
 		}
 	}
@@ -103,8 +106,26 @@ type ledger struct {
 }
 type operations struct{ ledger ledger }
 
-func (p *Panel) initLedger() {
-	p.ledger = ledger{map[string]string{}, map[string]int64{}, map[string][]dayUsage{}, map[string][]device{}}
+// Snapshots from earlier releases may omit a ledger field or encode it as null.
+func (p *Panel) ensureLedger() {
+	if p.usage == nil {
+		p.usage = make(map[string]int64)
+	}
+	if p.uploaded == nil {
+		p.uploaded = make(map[string]int64)
+	}
+	if p.ledger.Period == nil {
+		p.ledger.Period = make(map[string]string)
+	}
+	if p.ledger.Last == nil {
+		p.ledger.Last = make(map[string]int64)
+	}
+	if p.ledger.Days == nil {
+		p.ledger.Days = make(map[string][]dayUsage)
+	}
+	if p.ledger.Devices == nil {
+		p.ledger.Devices = make(map[string][]device)
+	}
 }
 func (p *Panel) record(id string, up, down, live, now int64) {
 	if up+down == 0 && live == 0 {
@@ -230,7 +251,7 @@ func (s *sources) join(addr string, limit int, inbound string) (func(), bool) {
 	}
 	s.active[addr]++
 	s.pairs[inbound]++
-	if len(s.history) >= 100 {
+	if _, seen := s.history[addr]; !seen && len(s.history) >= 100 {
 		var oldest string
 		for k, v := range s.history {
 			if oldest == "" || v < s.history[oldest] {
@@ -261,8 +282,9 @@ func (p *Panel) activity(w http.ResponseWriter, r *http.Request) {
 	}
 	s := &p.meter(id).sources
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	send(w, Object{"History": s.history, "Active": s.active, "Days": p.ledger.Days[id], "Devices": p.ledger.Devices[id], "Last": p.ledger.Last[id]})
+	history, active := maps.Clone(s.history), maps.Clone(s.active)
+	s.mu.Unlock()
+	send(w, Object{"History": history, "Active": active, "Days": p.ledger.Days[id], "Devices": p.ledger.Devices[id], "Last": p.ledger.Last[id]})
 }
 func (p *Panel) manageAccess(action string, r *http.Request) error {
 	var f struct{ ID, Device, Op string }
@@ -334,7 +356,8 @@ func (p *Panel) acceptDevice(w http.ResponseWriter, r *http.Request, u User) boo
 		devices[index].Seen = now
 		return true
 	}
-	d := device{key, string([]rune(r.UserAgent())[:min(100, len([]rune(r.UserAgent())))]), now, false}
+	client := []rune(r.UserAgent())
+	d := device{key, string(client[:min(100, len(client))]), now, false}
 	p.ledger.Devices[u.ID] = append(devices, d)
 	if p.flush() != nil {
 		p.ledger.Devices[u.ID] = devices

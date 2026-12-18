@@ -76,6 +76,8 @@ def atomic(path, data, mode=0o600, group=None):
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data if isinstance(data, bytes) else data.encode())
+            f.flush()
+            os.fsync(f.fileno())
         if group is not None:
             os.chown(tmp, 0, group)
         os.chmod(tmp, mode)
@@ -439,9 +441,11 @@ def access(args, previous):
     return "https", str(addr)
 
 
-def new_port(ipv6):
+def new_port(ipv6, reserved=()):
     for _ in range(512):
         port = 10000 + secrets.randbelow(50000)
+        if port in reserved:
+            continue
         with socket.socket(socket.AF_INET6 if ipv6 else socket.AF_INET) as s:
             try:
                 s.bind(("::" if ipv6 else "", port))
@@ -789,9 +793,8 @@ def discard_pair(folder):
         shutil.rmtree(str(folder), ignore_errors=True)
 
 
-def deploy_certificate(source, binary):
+def deploy_certificate(staged):
     old = active_pair()
-    staged = stage_certificate(source, binary, skip_unchanged=True)
     if not staged:
         return
     try:
@@ -823,12 +826,12 @@ def issue_ip(source, binary):
         yield dict(source, cert=str(cert), key=str(key))
 
 
-def refresh_ip_certificate(source, binary):
+def stage_ip_certificate(source, binary):
     score = tls_score(binary, source["domain"], source["cert"], source["key"])
     if score and score[1] > time.time() + 48 * 3600:
         return
     with issue_ip(source, binary) as issued:
-        deploy_certificate(issued, binary)
+        return stage_certificate(issued, binary)
 
 
 def issue_domain(domain, email):
@@ -850,8 +853,7 @@ def certificate(domain, args, binary):
     if previous and previous.get("issuer") == "ip-acme" and not args.tls_cert:
         if previous["domain"] != domain or not is_ip:
             fail("证书与安装记录地址不一致。")
-        refresh_ip_certificate(previous, binary)
-        return previous
+        return previous, stage_ip_certificate(previous, binary)
     legacy = ETC / "lineage"
     managed = previous["managed"] if previous else (
         legacy.is_file() and legacy.read_text().strip() == str(own)
@@ -869,15 +871,13 @@ def certificate(domain, args, binary):
         print("复用本机证书", cert)
     elif is_ip:
         source = ip_source(domain, args.email)
-        refresh_ip_certificate(source, binary)
-        return source
+        return source, stage_ip_certificate(source, binary)
     else:
         print("未检测到可用的本机证书，将使用 Certbot 签发。")
         cert, key = issue_domain(domain, args.email)
         managed = True
     source = {"domain": domain, "cert": str(cert), "key": str(key), "managed": managed}
-    deploy_certificate(source, binary)
-    return source
+    return source, stage_certificate(source, binary, skip_unchanged=True)
 
 
 def renewal_directories():
@@ -984,15 +984,15 @@ def sync_certificate(scheduled):
         fail("未配置 HTTPS 证书，请先运行 singui domain。")
     source = json.loads(TLS_SOURCE.read_text())
     if source.get("issuer") == "ip-acme":
-        refresh_ip_certificate(source, CURRENT / "singui")
+        deploy_certificate(stage_ip_certificate(source, CURRENT / "singui"))
         return
     if scheduled and source["managed"]:
         renewed = run("certbot", "renew", "--quiet", "--cert-name", "singui-" + source["domain"], check=False)
         # Another Certbot instance may have rotated the files despite a lock conflict.
-        deploy_certificate(source, CURRENT / "singui")
+        deploy_certificate(stage_certificate(source, CURRENT / "singui", skip_unchanged=True))
         renewed.check_returncode()
         return
-    deploy_certificate(source, CURRENT / "singui")
+    deploy_certificate(stage_certificate(source, CURRENT / "singui", skip_unchanged=True))
 
 
 def activate(folder):
@@ -1170,17 +1170,48 @@ def save_access_files():
     return saved
 
 
+def renewal_timer_state():
+    if INIT == "systemd":
+        timer = "singui-renew.timer"
+        return (output("systemctl", "is-active", timer) == "active",
+                output("systemctl", "is-enabled", timer) == "enabled")
+
+
+def restore_access_files(saved, timer_state):
+    timer = "singui-renew.timer"
+    if timer_state and not timer_state[1]:
+        run("systemctl", "disable", "--now", timer, check=False, stderr=DEVNULL)
+    for path, snapshot in saved.items():
+        if snapshot is None:
+            unlink(path)
+        elif not path.is_file() or path.read_bytes() != snapshot[0]:
+            atomic(path, *snapshot)
+    reload_services()
+
+
+def restore_renewal_timer(timer_state):
+    # The previous panel must already be restored if the scheduler fails again.
+    if not timer_state:
+        return
+    timer = "singui-renew.timer"
+    try:
+        if timer_state[1]:
+            run("systemctl", "enable", timer)
+        if timer_state[0]:
+            run("systemctl", "restart", timer)
+        elif timer_state[1]:
+            run("systemctl", "stop", timer)
+    except (OSError, subprocess.SubprocessError) as exc:
+        print("恢复自动续期任务失败，请检查定时器。", exc, file=sys.stderr)
+
+
 def apply_access(host, port, prefix, client, source, staged):
     saved = save_access_files()
     old = active_pair()
     if not old and (ETC / "tls").exists():
         fail("证书目录不是 SingUI 管理的链接，未修改现有服务。")
     running = status("singui")[0]
-    timer = "singui-renew.timer"
-    timer_state = None
-    if INIT == "systemd":
-        timer_state = (output("systemctl", "is-active", timer) == "active",
-                       output("systemctl", "is-enabled", timer) == "enabled")
+    timer_state = renewal_timer_state()
     # Treat terminal disconnects like Ctrl+C, including during service restart.
     for sig in (signal.SIGHUP, signal.SIGTERM):
         signal.signal(sig, signal.default_int_handler)
@@ -1205,23 +1236,10 @@ def apply_access(host, port, prefix, client, source, staged):
         if changed:
             service("singui", "stop", False)
             switch_pair(old)
-        if timer_state and not timer_state[1]:
-            run("systemctl", "disable", "--now", timer, check=False, stderr=DEVNULL)
-        for path, snapshot in saved.items():
-            if snapshot is None:
-                unlink(path)
-            elif not path.is_file() or path.read_bytes() != snapshot[0]:
-                atomic(path, *snapshot)
-        reload_services()
+        restore_access_files(saved, timer_state)
         if changed and running:
             service("singui", "start")
-        if timer_state:
-            if timer_state[1]:
-                run("systemctl", "enable", timer)
-            if timer_state[0]:
-                run("systemctl", "restart", timer)
-            elif timer_state[1]:
-                run("systemctl", "stop", timer)
+        restore_renewal_timer(timer_state)
         raise
     discard_pair(old)
 
@@ -1342,7 +1360,7 @@ def install(args):
             print("检测到独立 sing-box 服务。接管将停止原服务、取消原自启动并短暂中断连接。卸载可恢复。")
             if not args.takeover and ask("确认接管请输入 YES（默认取消）：") != "YES":
                 fail("已取消，原服务未改变。")
-        port, prefix = new_port(":" in host), "/" + secrets.token_hex(16)
+        prefix = "/" + secrets.token_hex(16)
     if core:
         st = core.stat()
         if st.st_uid != 0 or st.st_mode & 0o022 or not os.access(str(core), os.X_OK):
@@ -1389,6 +1407,7 @@ def install(args):
     if tuple(map(int, version.split("."))) < (1, 14, 0):
         print("兼容模式：此版本不提供计量 API，不支持流量配额和连接统计。")
     seed = []
+    reserved = set()
     if files:
         offset = 1 if core else 0
         sources = [Path(meta["backup"]) / f"{i:08d}" for i in range(offset, offset + len(files))]
@@ -1405,12 +1424,16 @@ def install(args):
         ).stdout
         if len(converted) > 4 * 1024 * 1024:
             fail("原配置超出面板编辑上限，请先精简配置。")
+        config = json.loads(converted)
+        reserved.update(i["Port"] for i in config["Inbounds"])
+        native = config.get("Native") or {}
+        reserved.update(i.get("listen_port") for i in native.get("Inbounds") or [])
         atomic(release / "import.json", converted, 0o640, user.pw_gid)
         seed = ["-seed", release / "import.json"]
+    if not upgrade:
+        port = new_port(":" in host, reserved)
     # Check as the service identity before touching the existing service.
     as_user(release / "singui", "-check-core", "-core", release / "sing-box", *seed, timeout=30)
-    if mode == "https":
-        tls_source = certificate(host, args, release / "singui")
     bootstrap = ETC / "bootstrap"
     if not (DATA / "singui.db").exists() and not bootstrap.exists():
         atomic(bootstrap, "SINGUI_PASSWORD=" + secrets.token_hex(16) + "\n", 0o640, user.pw_gid)
@@ -1430,6 +1453,14 @@ def install(args):
     updater_changed = False
     takeover = False
     switched = False
+    staged = old_pair = saved_access = None
+    renewal_changed = False
+    if mode == "https":
+        old_pair = active_pair()
+        if upgrade:
+            saved_access = save_access_files()
+            timer_state = renewal_timer_state()
+        tls_source, staged = certificate(host, args, release / "singui")
     try:
         if active:
             service(ORIGINAL, "stop")
@@ -1438,6 +1469,8 @@ def install(args):
             service(ORIGINAL, "disable")
             takeover = True
         switched = True
+        if staged:
+            switch_pair(staged)
         if api_key:
             save_node_key(api_key)
         write_service("singui", cmd, DATA, True)
@@ -1469,6 +1502,7 @@ def install(args):
             write_service("singui", cmd[:-2], DATA, True)
             reload_services()
         if mode == "https":
+            renewal_changed = True
             configure_renewal(tls_source)
         if not CLI.parent.is_dir():
             CLI.parent.mkdir(parents=True)
@@ -1490,6 +1524,8 @@ def install(args):
                 unlink(service_path(UPDATER))
         if switched:
             service("singui", "stop", False)
+            if staged and active_pair() == staged:
+                switch_pair(old_pair)
             if api_key:
                 if old_key is not None:
                     atomic(key_file, old_key, 0o640, user.pw_gid)
@@ -1505,7 +1541,10 @@ def install(args):
                 atomic(service_path("singui"), old_service, 0o644 if INIT == "systemd" else 0o755)
             else:
                 unlink(service_path("singui"))
-            reload_services()
+            if saved_access and renewal_changed:
+                restore_access_files(saved_access, timer_state)
+            else:
+                reload_services()
             if old_active:
                 service("singui", "start", False)
             if updater_changed and previous_updater and active_updater:
@@ -1529,7 +1568,13 @@ def install(args):
             atomic(CLI, previous_cli, 0o755)
         elif owns_cli(meta):
             unlink(CLI)
+        if saved_access and renewal_changed:
+            restore_renewal_timer(timer_state)
         raise
+    finally:
+        discard_pair(staged)
+    # Only retire the previous TLS snapshot after the upgrade has committed.
+    discard_pair(old_pair)
     if upgrade:
         remove_legacy_commands(client)
     if seed:

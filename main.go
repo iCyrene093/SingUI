@@ -51,6 +51,8 @@ type Panel struct {
 	hash                           []byte
 	sessions                       map[string]time.Time
 	attempts                       map[string][]time.Time
+	checking                       int
+	nextCleanup                    time.Time
 	logs                           Journal
 	core                           coreService
 	binary, version, prefix        string
@@ -65,6 +67,7 @@ type Panel struct {
 	metric                         Metric
 	cpuTotal, idle, sumUp, sumDown float64
 	samples                        int
+	historyCache                   map[int64]seriesWindow
 }
 
 func (p *Panel) flush() error { return p.writeLedger(nil) }
@@ -113,11 +116,10 @@ func newPanel(path string, demo bool, binary, prefix, domain string, seed ...str
 		}
 	}()
 	p := &Panel{binary: binary, version: version, prefix: prefix, db: db, demo: demo, managed: !demo && installed(), admin: "admin", sessions: map[string]time.Time{}, attempts: map[string][]time.Time{}, cfg: initial(), counts: map[string]*counter{}, usage: map[string]int64{}, uploaded: map[string]int64{}}
-	p.initLedger()
 	if domain != "" {
 		p.cfg.Host = domain
 	}
-	imported := false
+	imported, firstRun := false, false
 	if demo {
 		p.seed()
 	} else {
@@ -136,8 +138,8 @@ func newPanel(path string, demo bool, binary, prefix, domain string, seed ...str
 				pass = secret(18)
 				fmt.Println("SingUI /", p.admin, "初始密码（仅显示一次）", pass)
 			}
-			if len(pass) < 12 {
-				return nil, errors.New("初始密码至少 12 字节")
+			if len(pass) < 12 || len(pass) > 72 {
+				return nil, errors.New("初始密码需为 12 至 72 字节")
 			}
 			p.hash, err = bcrypt.GenerateFromPassword([]byte(pass), 12)
 			if err == nil {
@@ -147,10 +149,13 @@ func newPanel(path string, demo bool, binary, prefix, domain string, seed ...str
 		if err != nil {
 			return nil, err
 		}
-		for k, dst := range map[string]any{"config": &p.cfg, "ledger": &p.ledger, "channels": &p.channels, "nodes": &p.nodes, "tokens": &p.Tokens, "factor": &p.Factor, "usage": &p.usage, "uploaded": &p.uploaded} {
+		for k, dst := range p.storedFields() {
 			var raw []byte
 			err = db.QueryRow("SELECT v FROM kv WHERE k=$1", k).Scan(&raw)
 			if err == sql.ErrNoRows {
+				if k == "config" {
+					firstRun = true
+				}
 				if k == "config" && len(seed) > 0 && seed[0] != "" {
 					p.cfg, err = readSeed(seed[0])
 					if err != nil {
@@ -168,6 +173,7 @@ func newPanel(path string, demo bool, binary, prefix, domain string, seed ...str
 			}
 		}
 	}
+	p.ensureLedger()
 	if err = p.cfg.prepare(); err != nil {
 		return nil, err
 	}
@@ -176,6 +182,13 @@ func newPanel(path string, demo bool, binary, prefix, domain string, seed ...str
 	}
 	if err = p.loadBot(); err != nil {
 		return nil, err
+	}
+	// The initial host is panel state even if the core cannot start yet.
+	// A seed, in contrast, must only be committed after a successful import.
+	if firstRun && !imported {
+		if err = p.saveValue("config", p.cfg); err != nil {
+			return nil, err
+		}
 	}
 	if err = p.reload(p.cfg, imported); err != nil {
 		if imported {
@@ -192,6 +205,26 @@ func newPanel(path string, demo bool, binary, prefix, domain string, seed ...str
 	initialized = true
 	return p, nil
 }
+func (p *Panel) cleanupAuth(now time.Time) {
+	if now.Before(p.nextCleanup) {
+		return
+	}
+	p.nextCleanup = now.Add(time.Minute)
+	for ip, attempts := range p.attempts {
+		if len(attempts) == 0 || now.Sub(attempts[len(attempts)-1]) > time.Minute {
+			delete(p.attempts, ip)
+		}
+	}
+	for id, until := range p.sessions {
+		if !now.Before(until) {
+			delete(p.sessions, id)
+		}
+	}
+	if !now.Before(p.PendingUntil) {
+		p.Pending, p.PendingUntil = factor{}, time.Time{}
+	}
+}
+
 func (p *Panel) auth(r *http.Request) bool {
 	if p.demo {
 		return true
@@ -203,10 +236,18 @@ func send(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(v)
 }
-func decode(r *http.Request, dst any) error {
+func decode[T any](r *http.Request, dst *T) error {
 	d := json.NewDecoder(r.Body)
 	d.DisallowUnknownFields()
-	return d.Decode(dst)
+	// Decode through the pointer so that an explicit null is distinguishable
+	// from a legitimate object containing zero-valued fields.
+	if err := d.Decode(&dst); err != nil {
+		return err
+	}
+	if _, err := d.Token(); dst == nil || err != io.EOF {
+		return errors.New("请提交单个 JSON 对象")
+	}
+	return nil
 }
 func (p *Panel) account(w http.ResponseWriter, r *http.Request, action string) {
 	var data struct {
@@ -227,15 +268,26 @@ func (p *Panel) account(w http.ResponseWriter, r *http.Request, action string) {
 	for len(recent) > 0 && now.Sub(recent[0]) > time.Minute {
 		recent = recent[1:]
 	}
-	if len(recent) >= 6 {
+	if len(recent) >= 6 || p.checking >= 4 {
 		http.Error(w, "尝试过于频繁，请稍后重试", 429)
 		return
 	}
 	p.attempts[ip] = append(recent, now)
+	if len(data.Password) > 72 {
+		http.Error(w, "账号或密码不正确", 400)
+		return
+	}
 	hash, admin := p.hash, p.admin
+	p.checking++
 	p.Unlock()
 	err := bcrypt.CompareHashAndPassword(hash, []byte(data.Password))
+	var replacement []byte
+	var hashErr error
+	if err == nil && data.Username == admin && action == "password" && len(data.New) >= 12 && len(data.New) <= 72 {
+		replacement, hashErr = bcrypt.GenerateFromPassword([]byte(data.New), 12)
+	}
 	p.Lock()
+	p.checking--
 	// A logout or credential change may have completed during bcrypt.
 	if action != "login" && !p.auth(r) {
 		http.Error(w, "请先登录", 401)
@@ -243,6 +295,14 @@ func (p *Panel) account(w http.ResponseWriter, r *http.Request, action string) {
 	}
 	if err != nil || !bytes.Equal(hash, p.hash) || admin != p.admin || data.Username != admin {
 		http.Error(w, "账号或密码不正确", 400)
+		return
+	}
+	if action == "password" && (len(data.New) < 12 || len(data.New) > 72) {
+		http.Error(w, "新密码需为 12 至 72 字节", 400)
+		return
+	}
+	if hashErr != nil {
+		http.Error(w, "密码更新失败", 500)
 		return
 	}
 	if !p.secondFactor(w, action, data.Code) {
@@ -269,6 +329,7 @@ func (p *Panel) account(w http.ResponseWriter, r *http.Request, action string) {
 			return
 		}
 		p.admin = data.New
+		p.Pending, p.PendingUntil = factor{}, time.Time{}
 		clear(p.sessions)
 		p.expireCookie(w, r)
 		p.logs.WriteMessage(sb.LevelInfo, "管理员用户名已修改，所有会话已退出")
@@ -276,27 +337,16 @@ func (p *Panel) account(w http.ResponseWriter, r *http.Request, action string) {
 		return
 	}
 	if action == "password" {
-		if len(data.New) < 12 || len(data.New) > 72 {
-			http.Error(w, "新密码需为 12 至 72 字节", 400)
+		if _, e := p.db.Exec("UPDATE kv SET v=$1 WHERE k='password'", replacement); e != nil {
+			http.Error(w, "密码保存失败，请稍后重试", 500)
 			return
 		}
-		h, e := bcrypt.GenerateFromPassword([]byte(data.New), 12)
-		if e == nil {
-			_, e = p.db.Exec("UPDATE kv SET v=$1 WHERE k='password'", h)
-		}
-		if e != nil {
-			http.Error(w, e.Error(), 500)
-			return
-		}
-		p.hash = h
+		p.hash = replacement
+		p.Pending, p.PendingUntil = factor{}, time.Time{}
 		p.sessions = map[string]time.Time{}
 	}
 	sid := secret(32)
-	for s, t := range p.sessions {
-		if now.After(t) {
-			delete(p.sessions, s)
-		}
-	}
+	now = time.Now()
 	p.sessions[sid] = now.Add(12 * time.Hour)
 	http.SetCookie(w, &http.Cookie{Name: "singui", Value: sid, Path: p.prefix + "/", HttpOnly: true, Secure: r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https", SameSite: http.SameSiteStrictMode})
 	p.logs.WriteMessage(sb.LevelInfo, "管理员已登录")
@@ -386,25 +436,33 @@ func (p *Panel) api(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "备份失败", 500)
 				return
 			}
+			p.Unlock()
+			defer p.Lock()
 			w.Header().Set("Content-Disposition", "attachment; filename=singui-backup.json")
 			send(w, snap)
 		case "state", "metrics":
 			s := p.status(hours)
 			s["PanelVersion"] = panelVersion
-			if r.Header.Get("Authorization") == "" {
+			local := r.Header.Get("Authorization") == ""
+			if local {
+				s["Admin"] = p.admin
+				s["Telegram"] = p.bot.public()
 				s["Workspaces"] = p.workspaces()
 				s["NodeVersion"] = p.nodeVersion
 			}
 			if action == "state" {
 				s["Config"] = p.cfg
 				s["SkippedLinks"] = p.cfg.skippedLinks()
-				s["TwoFactor"] = p.Factor.Key != ""
-				if r.Header.Get("Authorization") == "" {
+				if local {
+					s["TwoFactor"] = p.Factor.Key != ""
 					s["Channels"] = p.channels.public()
 					s["Nodes"] = p.nodeList()
 					s["Tokens"] = p.grants()
 				}
 			}
+			// Config is replaced as a unit. All mutable metrics have been copied.
+			p.Unlock()
+			defer p.Lock()
 			send(w, s)
 		case "inbound-defaults":
 			d := p.inboundDefaults()
@@ -415,9 +473,15 @@ func (p *Panel) api(w http.ResponseWriter, r *http.Request) {
 		case "activity":
 			p.activity(w, r)
 		case "logs":
+			p.Unlock()
+			defer p.Lock()
 			send(w, p.logs.read())
 		case "config":
-			data, e := p.cfg.renderFor(p.usage, p.version)
+			cfg, version := p.cfg, p.version
+			active := cfg.allowedSet(p.usage)
+			p.Unlock()
+			defer p.Lock()
+			data, e := cfg.renderActiveFor(active, version)
 			if e != nil {
 				http.Error(w, e.Error(), 400)
 				return

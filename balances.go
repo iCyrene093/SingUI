@@ -21,7 +21,7 @@ type groupView struct {
 
 func (p *Panel) balance(w http.ResponseWriter, r *http.Request) error {
 	var f struct{ Op, Tag, Member string }
-	if decode(r, &f) != nil {
+	if decode(r, &f) != nil || (f.Op != "select" && f.Op != "test" && f.Op != "list") {
 		return errors.New("出站操作无效")
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)

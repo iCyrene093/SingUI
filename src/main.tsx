@@ -45,7 +45,6 @@ import {
   api,
   remoteMode,
   workspace,
-  PortError,
   duration,
   newIn,
   newUser,
@@ -195,11 +194,10 @@ function App() {
     [refreshing, spin] = useState(false),
     [offline, fail] = useState("");
   const tid = useRef<number>(0),
-    current = useRef(0),
+    request = useRef<AbortController | null>(null),
     version = useRef(0),
     nodesVersion = useRef<string | undefined>(undefined),
-    working = useRef(false),
-    polling = useRef(false);
+    working = useRef(false);
   const toast = (str: string) => {
     notify(str);
     clearTimeout(tid.current);
@@ -207,13 +205,17 @@ function App() {
   };
   const load = useCallback(
     async (full = true) => {
-      if (!full && polling.current) return;
-      polling.current = true;
-      const seq = ++current.current;
+      if (!full && request.current) return;
+      request.current?.abort();
+      const controller = new AbortController();
+      const { signal } = controller;
+      request.current = controller;
       try {
         full = full || !version.current;
         let data = await api<State>(
           (full ? "state" : "metrics") + "?hours=" + hours,
+          undefined,
+          signal,
         );
         if (
           !full &&
@@ -221,9 +223,9 @@ function App() {
             nodesVersion.current !== data.NodeVersion)
         ) {
           full = true;
-          data = await api<State>("state?hours=" + hours);
+          data = await api<State>("state?hours=" + hours, undefined, signal);
         }
-        if (seq !== current.current) return;
+        if (signal.aborted) return;
         if (
           remoteMode &&
           (!data.Remote ||
@@ -231,13 +233,25 @@ function App() {
             !data.Usage ||
             !data.Metric ||
             !Array.isArray(data.Series) ||
+            data.Series.some(
+              (point) =>
+                !point ||
+                !Number.isFinite(point.Time) ||
+                !Number.isFinite(point.Up) ||
+                !Number.isFinite(point.Down),
+            ) ||
             (full &&
               (!data.Config ||
                 !Array.isArray(data.Config.Inbounds) ||
                 !Array.isArray(data.Config.Users) ||
                 !Array.isArray(data.Config.Outbounds) ||
                 !Array.isArray(data.Config.Rules) ||
-                !data.Config.DNS)))
+                data.Config.Version !== data.Version ||
+                !Array.isArray(data.Config.DNS?.servers) ||
+                data.Config.Users.some(
+                  (u) => !Array.isArray(u?.Inbounds) || !data.Usage[u.ID],
+                ) ||
+                data.Config.Inbounds.some((i) => !i || !data.Usage[i.ID]))))
         )
           throw Error("受管面板状态不完整，请检查节点版本");
         version.current = data.Version;
@@ -246,15 +260,16 @@ function App() {
         fail("");
         auth(null);
       } catch (e) {
-        if (seq === current.current) fail((e as Error).message || "连接失败");
+        if (!signal.aborted) fail((e as Error).message || "连接失败");
       } finally {
-        if (seq === current.current) polling.current = false;
+        if (request.current === controller) request.current = null;
       }
     },
     [hours],
   );
   const signOut = useCallback((message = "") => {
-    ++current.current;
+    request.current?.abort();
+    request.current = null;
     version.current = 0;
     set(null);
     auth(message);
@@ -302,10 +317,17 @@ function App() {
   useEffect(() => {
     if (login !== null) return;
     load();
-    const t = setInterval(() => {
+    const refresh = () => {
       if (!document.hidden && !working.current) load(false);
-    }, 5000);
-    return () => clearInterval(t);
+    };
+    const t = setInterval(refresh, 5000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      document.removeEventListener("visibilitychange", refresh);
+      clearInterval(t);
+      request.current?.abort();
+      request.current = null;
+    };
   }, [load, login]);
   useLayoutEffect(() => {
     document.documentElement.dataset.theme = dark ? "dark" : "light";
@@ -342,8 +364,8 @@ function App() {
       toast(text);
     } catch (e) {
       if (
-        (dialog?.kind === "in" && e instanceof PortError) ||
-        url === "username"
+        dialog &&
+        (url === "apply" || url === "username" || url === "password")
       )
         throw e;
       toast("错误 · " + (e as Error).message);
@@ -354,15 +376,7 @@ function App() {
   }
   const apply = (c: Config, text = "配置已保存") => action("apply", c, text);
   if (login !== null)
-    return (
-      <Login
-        notice={login}
-        refresh={() => {
-          auth(null);
-          load();
-        }}
-      />
-    );
+    return <Login notice={login} refresh={() => auth(null)} />;
   if (!s)
     return (
       <div className="login">

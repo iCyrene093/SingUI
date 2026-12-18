@@ -1,14 +1,17 @@
 package main
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 
 	_ "github.com/lib/pq"
+	"golang.org/x/crypto/bcrypt"
 )
 
 const upsert = " ON CONFLICT(k) DO UPDATE SET v=excluded.v"
@@ -48,6 +51,14 @@ func (p *Panel) saveValue(k string, v any) error {
 	}
 	_, err = p.db.Exec("INSERT INTO kv VALUES($1,$2)"+upsert, k, data)
 	return err
+}
+
+func (p *Panel) storedFields() map[string]any {
+	return map[string]any{
+		"config": &p.cfg, "ledger": &p.ledger, "channels": &p.channels,
+		"nodes": &p.nodes, "tokens": &p.Tokens, "factor": &p.Factor,
+		"usage": &p.usage, "uploaded": &p.uploaded,
+	}
 }
 
 type snapshot struct {
@@ -112,6 +123,37 @@ func snapshotDB(db *sql.DB) (snapshot, error) {
 	}
 	return snap, tx.Commit()
 }
+
+// Check the same persisted types and configuration as startup before committing
+// any rows. Older backups can omit optional values, including the username.
+func (snap snapshot) validate() error {
+	_, err := bcrypt.Cost(snap.Values["password"])
+	if snap.Format != "singui/1" || err != nil {
+		return errors.New("备份格式无效")
+	}
+	if name, ok := snap.Values["username"]; ok && !adminName.Match(name) {
+		return errors.New("备份中的管理员用户名无效")
+	}
+	if bytes.Equal(bytes.TrimSpace(snap.Values["config"]), []byte("null")) {
+		return errors.New("备份中的面板配置为空")
+	}
+	// loadBot scans this row as an integer, not as JSON.
+	if raw, ok := snap.Values["tgOffset"]; ok {
+		if _, err := strconv.ParseInt(string(raw), 10, 64); err != nil {
+			return errors.New("备份中的 Telegram 更新偏移量无效")
+		}
+	}
+	p := Panel{cfg: initial()}
+	fields := p.storedFields()
+	fields["telegram"] = &p.bot.config
+	for key, dst := range fields {
+		if data, ok := snap.Values[key]; ok && json.Unmarshal(data, dst) != nil {
+			return errors.New("备份数据无效 · " + key)
+		}
+	}
+	return p.cfg.prepare()
+}
+
 func transferDB(path, file string, export bool) error {
 	db, err := openStore(path, export)
 	if err != nil {
@@ -127,11 +169,16 @@ func transferDB(path, file string, export bool) error {
 		if err != nil {
 			return err
 		}
-		if err = json.NewEncoder(out).Encode(data); err != nil {
-			out.Close()
-			return err
+		if err = json.NewEncoder(out).Encode(data); err == nil {
+			err = out.Sync()
 		}
-		return out.Close()
+		if closeErr := out.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			os.Remove(file)
+		}
+		return err
 	}
 	f, err := os.Open(file)
 	if err != nil {
@@ -152,8 +199,8 @@ func transferDB(path, file string, export bool) error {
 	if err = json.Unmarshal(raw, &snap); err != nil {
 		return err
 	}
-	if snap.Format != "singui/1" || len(snap.Values["password"]) == 0 {
-		return errors.New("备份格式无效")
+	if err = snap.validate(); err != nil {
+		return err
 	}
 	tx, err := db.Begin()
 	if err != nil {

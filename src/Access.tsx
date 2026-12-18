@@ -1,5 +1,5 @@
 import { tr } from "./i18n";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { api, type UI, type Grant } from "./model";
 const scopes: Record<string, string> = {
@@ -13,6 +13,7 @@ export function Access({ ui }: { ui: UI }) {
     [tokens, update] = useState(s.Tokens || []),
     [key, show] = useState(""),
     [busy, wait] = useState(false);
+  useEffect(() => update(s.Tokens || []), [s.Tokens]);
   const credentials = (
     <>
       <label>
@@ -163,10 +164,11 @@ export function Access({ ui }: { ui: UI }) {
                 e.preventDefault();
                 const form = e.currentTarget,
                   d = new FormData(form),
-                  Op = (
-                    (e.nativeEvent as SubmitEvent)
-                      .submitter as HTMLButtonElement
-                  ).value;
+                  Op =
+                    (
+                      (e.nativeEvent as SubmitEvent)
+                        .submitter as HTMLButtonElement
+                    )?.value || (g ? "toggle" : "create");
                 const Grant = g
                   ? { ...g, Enabled: !g.Enabled }
                   : {
